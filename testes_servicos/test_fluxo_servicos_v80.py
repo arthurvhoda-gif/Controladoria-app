@@ -71,7 +71,10 @@ class FluxoServicosV80(unittest.TestCase):
 
     def test_fiscal_independente_preservado(self):
         sid = self.criar((1, 4))
-        self.acao(sid, 4, 'confirmar')
+        self.assertNotIn('confirmar', self.detalhe(sid, 4)['acoes_disponiveis'])
+        with self.assertRaises(HTTPException) as cm:
+            self.acao(sid, 4, 'confirmar')
+        self.assertEqual(cm.exception.status_code, 403)
         self.iniciar(sid)
         self.foto(sid)
         self.assertEqual(self.acao(sid, 2, 'concluir')['status'], 'Aguardando fiscalização')
@@ -109,11 +112,56 @@ class FluxoServicosV80(unittest.TestCase):
 
     def test_outras_funcoes_preservam_regra_de_texto(self):
         sid = self.criar((), executor=4)
-        self.acao(sid, 4, 'confirmar')
+        self.assertNotIn('confirmar', self.detalhe(sid, 4)['acoes_disponiveis'])
+        with self.assertRaises(HTTPException) as cm:
+            self.acao(sid, 4, 'confirmar')
+        self.assertEqual(cm.exception.status_code, 403)
         self.acao(sid, 4, 'iniciar')
         with self.assertRaises(HTTPException):
             self.acao(sid, 4, 'concluir')
         self.assertEqual(self.acao(sid, 4, 'concluir', 'Serviço concluído pelo responsável.')['status'], 'Aguardando validação')
+
+    def test_concluir_validar_em_um_clique(self):
+        sid = self.criar((), executor=1)
+        self.acao(sid, 1, 'iniciar')
+        self.assertIn(
+            'concluir_validar',
+            self.detalhe(sid, 1)['acoes_disponiveis']
+        )
+        with self.assertRaises(HTTPException):
+            self.acao(sid, 1, 'concluir_validar')
+        resultado = self.acao(
+            sid, 1, 'concluir_validar',
+            'Servico de teste executado corretamente.'
+        )
+        self.assertEqual(resultado['status'], 'Concluído')
+        eventos = api.historico(sid, self.fixture.req(1), self.db)
+        acoes = [e['acao'] for e in eventos]
+        self.assertEqual(acoes.count('concluir'), 1)
+        self.assertEqual(acoes.count('validar'), 1)
+        with self.assertRaises(HTTPException):
+            self.acao(
+                sid, 1, 'concluir_validar',
+                'Tentativa duplicada de encerramento.'
+            )
+
+    def test_atalho_nao_pula_fiscalizador(self):
+        sid = self.criar((4,), executor=1)
+        self.acao(sid, 1, 'iniciar')
+        self.assertNotIn(
+            'concluir_validar',
+            self.detalhe(sid, 1)['acoes_disponiveis']
+        )
+        with self.assertRaises(HTTPException) as cm:
+            self.acao(
+                sid, 1, 'concluir_validar',
+                'Tentativa de pular fiscalizacao independente.'
+            )
+        self.assertEqual(cm.exception.status_code, 409)
+        self.assertEqual(
+            self.detalhe(sid, 1)['status'],
+            'Em andamento'
+        )
 
     def test_controladoria_executora_sem_ciencia(self):
         sid = self.criar((), executor=1)

@@ -2877,3 +2877,243 @@ button.compras-indicador:hover,button.compras-indicador.selecionado { border-col
 .alerta-checklist-item em{font-style:normal;white-space:nowrap;font-weight:800;font-size:11px;border-radius:20px;padding:3px 8px;background:#fef2f2;color:#b91c1c}
 .alertas-checklist-extra{padding:10px 14px;color:#64748b;font-size:12px}
 .alerta-sync-erro{padding:10px 14px;color:#b91c1c;background:#fef2f2;font-size:12px}
+
+
+/* HAIZE Express: acesso responsivo à instalação e Web Push por aparelho. */
+.haize-push-access{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  padding:9px 12px;border-radius:10px;border:1px solid #cbd5e1;
+  color:#23476e;background:#fff;font-size:12px;font-weight:750;
+  white-space:nowrap;cursor:pointer;min-height:39px;
+}
+.haize-push-access:hover{background:#edf4ff;border-color:#9bbff7}
+.haize-push-access:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+@media(max-width:840px){
+  .haize-push-access{padding:9px;width:40px;min-width:40px}
+  .haize-push-access span{display:none}
+}
+
+
+/* ===== HAIZE EXPRESS — MOBILE OTIMIZADO ===== */
+
+@media (max-width: 768px) {
+  .main-content {
+    width: 100%;
+    min-width: 0;
+    margin-left: 0;
+  }
+
+  /* Cabeçalho dividido em duas linhas */
+  .topbar {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px 14px;
+  }
+
+  .topbar > div:first-child {
+    display: flex !important;
+    align-items: center !important;
+    gap: 10px !important;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .topbar > div:first-child > div {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .topbar .breadcrumb {
+    display: block;
+    font-size: 9px;
+    line-height: 1.3;
+    letter-spacing: 0.6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 3px;
+  }
+
+  .topbar h1 {
+    font-size: 18px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin: 0;
+  }
+
+  .topbar .menu-mobile-btn {
+    flex: 0 0 42px;
+    width: 42px;
+    height: 42px;
+  }
+
+  /* Ações organizadas em uma única linha */
+  .topbar-actions {
+    display: grid !important;
+    grid-template-columns: repeat(3, 42px) minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    width: 100%;
+  }
+
+  .topbar-actions .status-pill {
+    display: none !important;
+  }
+
+  .topbar-actions > div {
+    min-width: 0;
+  }
+
+  .topbar-actions .haize-push-access,
+  .topbar-actions > .icon-button,
+  .topbar-actions > div > .icon-button {
+    width: 42px !important;
+    height: 42px !important;
+    min-height: 42px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .topbar-actions .haize-push-access span {
+    display: none;
+  }
+
+  .topbar-actions .new-request {
+    grid-column: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    padding: 8px;
+    font-size: 12px;
+    line-height: 1.15;
+    white-space: nowrap;
+    gap: 6px;
+  }
+
+  .topbar-actions .new-request svg {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+  }
+
+  .topbar-actions:not(:has(> .new-request)) {
+    grid-template-columns: repeat(3, 42px);
+    justify-content: end;
+  }
+
+  /* Central de notificações dentro da tela */
+  .topbar-actions
+  > div[style*="position: relative"]
+  > div[style*="position: absolute"] {
+    position: fixed !important;
+    left: 12px !important;
+    right: 12px !important;
+    top: 112px !important;
+    width: auto !important;
+    max-height: calc(100dvh - 130px);
+    overflow-y: auto !important;
+  }
+
+  /* Conteúdo principal */
+  .page {
+    width: 100%;
+    min-width: 0;
+    padding: 14px 14px 40px;
+  }
+
+  .page-executiva {
+    gap: 18px;
+  }
+
+  /* Banner mais proporcional */
+  .executive-hero {
+    padding: 22px 20px;
+    gap: 18px;
+    border-radius: 17px;
+  }
+
+  .executive-hero h2 {
+    font-size: clamp(20px, 5vw, 24px);
+    line-height: 1.25;
+  }
+
+  .executive-hero p {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .executive-hero-meta {
+    margin-top: 14px;
+    gap: 8px 12px;
+  }
+
+  .executive-hero-actions {
+    flex-direction: column;
+    width: 100%;
+  }
+
+  /* Indicadores financeiros em duas colunas */
+  .executive-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .executive-kpi-grid .kpi-card {
+    min-width: 0;
+    min-height: 120px;
+    padding: 14px;
+  }
+
+  .executive-kpi-grid .kpi-card strong {
+    font-size: clamp(16px, 4.2vw, 22px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .section-heading {
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .section-heading h2 {
+    font-size: 17px;
+  }
+
+  .executive-bottom-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .executive-bottom-grid .panel {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 360px) {
+  .topbar {
+    padding: 10px;
+  }
+
+  .topbar-actions {
+    grid-template-columns: repeat(3, 39px) minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .topbar-actions .new-request {
+    font-size: 11px;
+  }
+
+  .executive-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}

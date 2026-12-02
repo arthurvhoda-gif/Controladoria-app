@@ -1,14 +1,19 @@
-import { useEffect, useEffectEvent, useState, useRef, useMemo, useCallback } from 'react'
-import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer
-} from 'recharts'
+import { lazy, Suspense, useEffect, useEffectEvent, useState, useRef, useMemo, useCallback } from 'react'
 import { carregarAdaptadorXlsx } from './exportarXlsxSeguro'
 import './App.css'
-import CentralServicos from './CentralServicos'
-import PreferenciasWhatsApp from './PreferenciasWhatsApp'
-import GestaoContatosWhatsApp from './GestaoContatosWhatsApp'
-import InstalacaoPush from './InstalacaoPush'
-import CentralFinanceira from './CentralFinanceira'
+import { criarCacheFinanceiro, limparCacheFinanceiro, invalidarCacheFinanceiro, buscarListaFinanceira } from './cacheFinanceiroExpress'
+import { criarCacheServicos, limparCacheServicos } from './cacheServicosExpress'
+// Modulos carregados apenas quando acessados; reduzem o JavaScript inicial.
+const CentralServicos = lazy(() => import('./CentralServicos'))
+const PreferenciasWhatsApp = lazy(() => import('./PreferenciasWhatsApp'))
+const GestaoContatosWhatsApp = lazy(() => import('./GestaoContatosWhatsApp'))
+const InstalacaoPush = lazy(() => import('./InstalacaoPush'))
+const CentralFinanceira = lazy(() => import('./CentralFinanceira'))
+const GraficoCondominios = lazy(() => import('./GraficoCondominios'))
+
+function CarregandoModulo() {
+  return <div role="status" style={{ padding: 24, textAlign: 'center', color: '#64748b' }}>Carregando módulo...</div>
+}
 
 const API_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
 const DEMO_LOCAL_V73 = import.meta.env.VITE_HAIZE_DEMO_V73 === '1'
@@ -161,6 +166,7 @@ const iconesHaize = {
   requests: <><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></>,
   shopping: <><path d="M3 5h2l2.2 10.5a2 2 0 0 0 2 1.5H19a2 2 0 0 0 2-1.5L22 9H6"/><circle cx="10" cy="21" r="1"/><circle cx="19" cy="21" r="1"/></>,
   checklist: <><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3v3M15 3v3M9 11l1.5 1.5L14 9M9 17h6"/></>,
+  services: <><path d="M4 5h16v14H4zM8 9h8M8 13h5"/><path d="m15 16 2 2 4-4"/></>,
   buildings: <><rect x="4" y="3" width="16" height="18" rx="1"/><path d="M9 7h2M14 7h2M9 11h2M14 11h2M9 15h2M14 15h2M11 21v-3h3v3"/></>,
   categories: <><path d="M3 12V5a2 2 0 0 1 2-2h7l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1"/></>,
   suppliers: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6M19 14a5 5 0 0 1 2 4v2"/></>,
@@ -198,6 +204,12 @@ function App() {
 
   const [emailLogin, setEmailLogin] = useState('')
   const [senhaLogin, setSenhaLogin] = useState('')
+  const [telaCadastroSolicitante, setTelaCadastroSolicitante] = useState(false)
+  const [nomeCadastro, setNomeCadastro] = useState('')
+  const [emailCadastro, setEmailCadastro] = useState('')
+  const [senhaCadastro, setSenhaCadastro] = useState('')
+  const [confirmacaoSenhaCadastro, setConfirmacaoSenhaCadastro] = useState('')
+  const [carregandoCadastro, setCarregandoCadastro] = useState(false)
   const [mostrarTrocaSenha, setMostrarTrocaSenha] = useState(false)
   const [mostrarWhatsapp, setMostrarWhatsapp] = useState(false)
   const [mostrarInstalacaoPush, setMostrarInstalacaoPush] = useState(false)
@@ -304,7 +316,9 @@ function App() {
 
   const [solicitacaoEditando, setSolicitacaoEditando] = useState(null)
   const [solicitacaoSelecionada, setSolicitacaoSelecionada] = useState(null)
+  const [operacaoCompraEmAndamento, setOperacaoCompraEmAndamento] = useState(null)
   const [historicoSolicitacao, setHistoricoSolicitacao] = useState([])
+  const [carregandoDetalhesSolicitacao, setCarregandoDetalhesSolicitacao] = useState(false)
 
   const [anexosSolicitacao, setAnexosSolicitacao] = useState([])
   const [fazendoUpload, setFazendoUpload] = useState(false)
@@ -398,6 +412,15 @@ function App() {
   const tokenSessaoRef = useRef(usuarioLogado?.token || null)
   // Impede que atualizações periódicas se cancelem mutuamente quando a API está lenta.
   const carregamentoGeralRef = useRef(null)
+  const cacheFinanceiroRef = useRef(criarCacheFinanceiro())
+  const cacheServicosRef = useRef(criarCacheServicos())
+  const cacheDetalhesSolicitacaoRef = useRef(new Map())
+  const versaoDetalhesSolicitacaoRef = useRef(0)
+  // Sincroniza cadastros apenas quando necessario; evita 3 GETs a cada 12 segundos.
+  const ultimoCatalogoTurboRef = useRef({ token: null, atualizadoEm: 0 })
+  // Uma leitura iniciada antes de uma compra confirmada nao pode reverter o status na tela.
+  const versaoMutacoesSolicitacoesRef = useRef(0)
+  const operacaoCompraRef = useRef(null)
   // A sincronização do checklist tem requisição independente dos demais módulos.
   const requisicaoChecklistRef = useRef(null)
   const requisicaoAlertasRef = useRef(null)
@@ -444,6 +467,14 @@ function App() {
   function reiniciarDadosDaSessao(proximoToken = null) {
     tokenSessaoRef.current = proximoToken
     carregamentoGeralRef.current = null
+    limparCacheFinanceiro(cacheFinanceiroRef.current)
+    limparCacheServicos(cacheServicosRef.current)
+    cacheDetalhesSolicitacaoRef.current.clear()
+    versaoDetalhesSolicitacaoRef.current += 1
+    versaoMutacoesSolicitacoesRef.current += 1
+    ultimoCatalogoTurboRef.current = { token: null, atualizadoEm: 0 }
+    operacaoCompraRef.current = null
+    setOperacaoCompraEmAndamento(null)
     if (requisicaoChecklistRef.current) {
       requisicaoChecklistRef.current.controller.abort()
       requisicaoChecklistRef.current = null
@@ -585,7 +616,7 @@ function App() {
     if (mostrarMenuNotificacoes) setMostrarMenuNotificacoes(false)
   })
   useEffect(() => {
-    const handleKeyDown = e => { if (e.key === 'Escape') tratarEscape() }
+    const handleKeyDown = e => { if (e.key === 'Escape' && !document.querySelector('.modal-overlay, .dialog-overlay')) tratarEscape() }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
@@ -606,6 +637,53 @@ function App() {
         if (import.meta.env.DEV) console.debug('Notificação nativa indisponível:', erro)
       }
     }
+  }
+
+  async function fazerCadastroSolicitante(e) {
+    e.preventDefault()
+    if (carregandoCadastro) return
+    if (senhaCadastro !== confirmacaoSenhaCadastro) {
+      mostrarToast('As senhas digitadas não coincidem.', 'error')
+      return
+    }
+    if (senhaCadastro.length < 10) {
+      mostrarToast('A senha deve ter pelo menos 10 caracteres.', 'error')
+      return
+    }
+    setCarregandoCadastro(true)
+    try {
+      const email = emailCadastro.trim().toLowerCase()
+      const res = await fetch(API_URL + '/cadastro/solicitante', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nome: nomeCadastro.trim(), email, senha: senhaCadastro
+        })
+      })
+      if (!res.ok) {
+        throw new Error(await extrairErro(res, 'Não foi possível criar sua conta.'))
+      }
+      setTelaCadastroSolicitante(false)
+      setEmailLogin(email)
+      setSenhaLogin('')
+      setNomeCadastro('')
+      setEmailCadastro('')
+      setSenhaCadastro('')
+      setConfirmacaoSenhaCadastro('')
+      mostrarToast('Conta de Solicitante criada! Entre com seu e-mail e senha.', 'success')
+    } catch (erro) {
+      mostrarToast(erro.message, 'error')
+    } finally {
+      setCarregandoCadastro(false)
+    }
+  }
+
+  function alternarCadastroSolicitante() {
+    if (carregandoLogin || carregandoCadastro) return
+    setTelaCadastroSolicitante(atual => !atual)
+    setSenhaLogin('')
+    setSenhaCadastro('')
+    setConfirmacaoSenhaCadastro('')
   }
 
   async function fazerLogin(e) {
@@ -771,10 +849,10 @@ function App() {
   }
 
   // Canal independente: consultas não devem cancelar ou atrasar o checklist.
-  async function carregarAvisosServicos() {
+  async function carregarAvisosServicos({ notificarNativos = true } = {}) {
     const token = usuarioLogado?.token
     const perfil = usuarioLogado?.perfil
-    if (!token || !['Controladoria', 'Checklist', 'Solicitante'].includes(perfil)) return
+    if (!token || !['Controladoria', 'Solicitante', 'Checklist'].includes(perfil)) return
     if (tokenSessaoRef.current !== token) return
     requisicaoAvisosServicosRef.current?.abort()
     const controller = new AbortController()
@@ -796,7 +874,7 @@ function App() {
       if (avisosResultado.status === 'fulfilled' && Array.isArray(avisosResultado.value)) {
         const memoria = avisosServicosVistosRef.current
         const idsAnteriores = memoria.token === token ? memoria.ids : null
-        if (idsAnteriores instanceof Set && document.visibilityState === 'visible') {
+        if (notificarNativos && idsAnteriores instanceof Set && document.visibilityState === 'visible') {
           const novos = avisosResultado.value.filter(a => !a.lida && !idsAnteriores.has(a.id))
           if (novos.length) {
             dispararNotificacaoNativa('Novos avisos na Controladoria Haize',
@@ -838,16 +916,38 @@ function App() {
     }
   }
 
-  const atualizarAvisosServicosNoEfeito = useEffectEvent(() => { carregarAvisosServicos() })
+  // Mutacoes confirmadas pela API atualizam os avisos locais antes de uma
+  // nova consulta. Isso elimina a espera por F5 e evita piscar badge antigo.
+  function avisosAlteradosPorAcao() {
+    void carregarAvisosServicos({ notificarNativos: false })
+  }
+
+  const atualizarAvisosServicosNoEfeito = useEffectEvent((notificarNativos = true) => {
+    carregarAvisosServicos({ notificarNativos })
+  })
   useEffect(() => {
-    if (!usuarioLogado?.token || !['Controladoria', 'Checklist', 'Solicitante'].includes(usuarioLogado?.perfil)) return
+    if (!usuarioLogado?.token || !['Controladoria', 'Solicitante', 'Checklist'].includes(usuarioLogado?.perfil)) return
     let ativo = true
     queueMicrotask(() => { if (ativo) atualizarAvisosServicosNoEfeito() })
     const atualizar = () => { if (document.visibilityState === 'visible' && !requisicaoAvisosServicosRef.current) atualizarAvisosServicosNoEfeito() }
-    const intervalo = setInterval(atualizar, 5000)
+    // O Push dispara sincronizacao imediata quando a pagina esta aberta.
+    // Consulta leve de seguranca cobre aparelhos sem Push e reconexoes.
+    const intervalo = setInterval(atualizar, 20000)
+    const aoPush = evento => {
+      if (evento.data?.tipo !== 'haize-avisos-sincronizar-v1') return
+      atualizarAvisosServicosNoEfeito(false)
+      window.dispatchEvent(new Event('haize-servicos-sincronizar-v1'))
+    }
     window.addEventListener('focus', atualizar)
     document.addEventListener('visibilitychange', atualizar)
-    return () => { ativo = false; clearInterval(intervalo); window.removeEventListener('focus', atualizar); document.removeEventListener('visibilitychange', atualizar) }
+    navigator.serviceWorker?.addEventListener('message', aoPush)
+    return () => {
+      ativo = false
+      clearInterval(intervalo)
+      window.removeEventListener('focus', atualizar)
+      document.removeEventListener('visibilitychange', atualizar)
+      navigator.serviceWorker?.removeEventListener('message', aoPush)
+    }
   }, [usuarioLogado?.token, usuarioLogado?.perfil])
 
   const atualizarAlertasNoEfeito = useEffectEvent(() => { carregarAlertasChecklist() })
@@ -879,90 +979,166 @@ function App() {
   async function carregarDados(forcarIndicador = false) {
     const tokenDestaSessao = usuarioLogado?.token
     if (!tokenDestaSessao || tokenSessaoRef.current !== tokenDestaSessao || usuarioLogado.perfil === 'Financeiro') return
-    // Somente uma consulta geral simultânea por conta: intervalos de 12s não
-    // invalidam a consulta anterior se o Render demorar para responder.
+    // O zelador so precisa de seu proprio condominio, nao de compras,
+    // fornecedores nem da inicializacao financeira da Controladoria.
+    if (usuarioLogado.perfil === 'Checklist') {
+      const catalogo = ultimoCatalogoTurboRef.current
+      if (!forcarIndicador && catalogo.token === tokenDestaSessao &&
+          Date.now() - catalogo.atualizadoEm < 120000) return
+      if (carregamentoGeralRef.current === tokenDestaSessao) return
+      carregamentoGeralRef.current = tokenDestaSessao
+      if (forcarIndicador) setSincronizando(true)
+      try {
+        const resposta = await fetch(`${API_URL}/condominios`, {
+          headers: { Authorization: `Bearer ${tokenDestaSessao}` },
+          cache: 'no-store',
+        })
+        if (tokenSessaoRef.current !== tokenDestaSessao) return
+        if (resposta.status === 401) {
+          fazerLogout()
+          mostrarToast('Sua sessão expirou. Faça login novamente.', 'error')
+          return
+        }
+        if (!resposta.ok) throw new Error('Falha ao consultar o condomínio.')
+        const dados = await resposta.json()
+        if (!Array.isArray(dados) || dados.length > 1) throw new Error('Resposta de condomínio inválida.')
+        if (tokenSessaoRef.current !== tokenDestaSessao) return
+        setCondominios(dados)
+        setFiltroCondominioChecklist(dados[0]?.nome || 'todos')
+        ultimoCatalogoTurboRef.current = { token: tokenDestaSessao, atualizadoEm: Date.now() }
+        setBackendOnline(true)
+      } catch {
+        if (tokenSessaoRef.current === tokenDestaSessao) setBackendOnline(false)
+      } finally {
+        if (carregamentoGeralRef.current === tokenDestaSessao) carregamentoGeralRef.current = null
+        if (forcarIndicador && tokenSessaoRef.current === tokenDestaSessao) setSincronizando(false)
+      }
+      return
+    }
+    // Uma sincronizacao por vez e por sessao, sem invalidar pedidos ainda em andamento.
     if (carregamentoGeralRef.current === tokenDestaSessao) return
     carregamentoGeralRef.current = tokenDestaSessao
+    const versaoSolicitacoesNaConsulta = versaoMutacoesSolicitacoesRef.current
     const respostaDaSessaoAtual = () => tokenSessaoRef.current === tokenDestaSessao
+    const cacheCatalogo = ultimoCatalogoTurboRef.current
+    const atualizarCatalogos = forcarIndicador ||
+      cacheCatalogo.token !== tokenDestaSessao ||
+      Date.now() - cacheCatalogo.atualizadoEm >= 120000
+    let sessaoExpirada = false
 
     if (forcarIndicador) setSincronizando(true)
+    const opcoes = {
+      headers: { Authorization: `Bearer ${tokenDestaSessao}` },
+      cache: 'no-store'
+    }
+
+    // Cada resposta processa seus dados imediatamente, sem ficar esperando as outras APIs.
+    async function consultar(rota, aplicar) {
+      try {
+        const resposta = await fetch(`${API_URL}/${rota}`, opcoes)
+        if (!respostaDaSessaoAtual() || sessaoExpirada) return false
+        if (resposta.status === 401) {
+          sessaoExpirada = true
+          fazerLogout()
+          mostrarToast('Sua sessão expirou. Faça login novamente.', 'error')
+          return false
+        }
+        if (!resposta.ok) return false
+        const dados = await resposta.json()
+        if (!respostaDaSessaoAtual() || sessaoExpirada) return false
+        aplicar(dados)
+        setBackendOnline(true)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    // No primeiro carregamento, um GET autenticado entrega Dashboard e cadastros.
+    // As atualizacoes frequentes consultam somente as solicitacoes.
+    const aplicarSolicitacoes = dadosRecebidos => {
+      let dados = dadosRecebidos
+      if (usuarioLogado.perfil === 'Solicitante') {
+        dados = dados.filter(s => s.solicitante_id === usuarioLogado.id)
+      }
+      const strSol = JSON.stringify(dados)
+      // Nao permitir que uma resposta iniciada antes de salvar reverta o status.
+      if (versaoMutacoesSolicitacoesRef.current !== versaoSolicitacoesNaConsulta) return
+      if (strSol !== hashCacheRef.current.sol) {
+        // Qualquer alteração confirmada também invalida a visão financeira anterior.
+        invalidarCacheFinanceiro(cacheFinanceiroRef.current)
+        hashCacheRef.current.sol = strSol
+        const qtdAntiga = qtdSolicitacoesRef.current
+        if (dados.length > qtdAntiga && qtdAntiga > 0 && usuarioLogado.perfil !== 'Checklist') {
+        dispararNotificacaoNativa('Nova Solicitação', 'Um novo pedido foi registrado no sistema.')
+        }
+        qtdSolicitacoesRef.current = dados.length
+        setSolicitacoes(dados)
+        salvarCache('solicitacoes', dados)
+        setSolicitacaoSelecionada(prev => prev ? (dados.find(i => i.id === prev.id) || null) : null)
+      }
+    }
+    const aplicarCatalogos = catalogos => {
+      const { condominios: dadosCond, fornecedores: dadosForn, categorias: dadosCat } = catalogos
+      if (!Array.isArray(dadosCond) || !Array.isArray(dadosForn) || !Array.isArray(dadosCat)) {
+        throw new Error('Resposta de catálogos inválida.')
+      }
+      if (usuarioLogado.perfil === 'Checklist') {
+        setFiltroCondominioChecklist(dadosCond[0]?.nome || 'todos')
+      }
+      const strCond = JSON.stringify(dadosCond)
+      if (strCond !== hashCacheRef.current.cond) {
+        hashCacheRef.current.cond = strCond
+        setCondominios(dadosCond)
+        salvarCache('condominios', dadosCond)
+      }
+      const strForn = JSON.stringify(dadosForn)
+      if (strForn !== hashCacheRef.current.forn) {
+        hashCacheRef.current.forn = strForn
+        setFornecedores(dadosForn)
+        salvarCache('fornecedores', dadosForn)
+      }
+      const strCat = JSON.stringify(dadosCat)
+      if (strCat !== hashCacheRef.current.cat) {
+        hashCacheRef.current.cat = strCat
+        setCategorias(dadosCat)
+        salvarCache('categorias', dadosCat)
+      }
+      ultimoCatalogoTurboRef.current = { token: tokenDestaSessao, atualizadoEm: Date.now() }
+    }
+    const consultas = []
+    if (atualizarCatalogos) {
+      consultas.push((async () => {
+        const iniciou = await consultar('express/inicializacao', dados => {
+          if (!Array.isArray(dados?.solicitacoes)) throw new Error('Inicialização inválida.')
+          aplicarSolicitacoes(dados.solicitacoes)
+          aplicarCatalogos(dados)
+        })
+        if (iniciou) return true
+        // Compatibilidade com rede oscilante ou atualização parcial da API.
+        if (!respostaDaSessaoAtual() || sessaoExpirada) return false
+        const resultados = await Promise.all([
+          consultar('solicitacoes', aplicarSolicitacoes),
+          consultar('express/catalogos', aplicarCatalogos)
+        ])
+        return resultados.some(Boolean)
+      })())
+    } else {
+      consultas.push(consultar('solicitacoes', aplicarSolicitacoes))
+    }
+
     try {
-      const opcoes = {
-        headers: { Authorization: `Bearer ${tokenDestaSessao}` },
-        cache: 'no-store'
+      const resultados = await Promise.all(consultas)
+      if (respostaDaSessaoAtual() && !sessaoExpirada && !resultados.some(Boolean)) {
+        setBackendOnline(false)
       }
-      const [resSol, resCond, resForn, resCat] = await Promise.all([
-        fetch(`${API_URL}/solicitacoes`, opcoes),
-        fetch(`${API_URL}/condominios`, opcoes),
-        fetch(`${API_URL}/fornecedores`, opcoes),
-        fetch(`${API_URL}/categorias`, opcoes)
-      ])
-      if (!respostaDaSessaoAtual()) return
-
-      if ([resSol, resCond, resForn, resCat].some(r => r.status === 401)) {
-        fazerLogout()
-        mostrarToast('Sua sessão expirou. Faça login novamente.', 'error')
-        return
+      // O Dashboard tem prioridade. So depois de carregado, antecipa o
+      // Financeiro uma vez, sem bloquear a tela nem armazenar dados no disco.
+      if (respostaDaSessaoAtual() && !sessaoExpirada && resultados.some(Boolean) &&
+          usuarioLogado.perfil === 'Controladoria' &&
+          cacheFinanceiroRef.current.token !== tokenDestaSessao) {
+        buscarListaFinanceira(cacheFinanceiroRef.current, API_URL, tokenDestaSessao).catch(() => {})
       }
-      setBackendOnline(true)
-
-      if (resSol.ok) {
-        let dados = await resSol.json()
-        if (!respostaDaSessaoAtual()) return
-        if (usuarioLogado.perfil === 'Solicitante') {
-          dados = dados.filter(s => s.solicitante_id === usuarioLogado.id)
-        }
-        const strSol = JSON.stringify(dados)
-        if (strSol !== hashCacheRef.current.sol) {
-          hashCacheRef.current.sol = strSol
-          const qtdAntiga = qtdSolicitacoesRef.current
-          if (dados.length > qtdAntiga && qtdAntiga > 0 && usuarioLogado.perfil !== 'Checklist') {
-            dispararNotificacaoNativa('Nova Solicitação', 'Um novo pedido foi registrado no sistema.')
-          }
-          qtdSolicitacoesRef.current = dados.length
-          setSolicitacoes(dados)
-          salvarCache('solicitacoes', dados)
-          setSolicitacaoSelecionada(prev => prev ? (dados.find(i => i.id === prev.id) || null) : null)
-        }
-      }
-
-      if (resCond.ok) {
-        const dadosCond = await resCond.json()
-        if (!respostaDaSessaoAtual()) return
-        if (usuarioLogado.perfil === 'Checklist') {
-          setFiltroCondominioChecklist(dadosCond[0]?.nome || 'todos')
-        }
-        const strCond = JSON.stringify(dadosCond)
-        if (strCond !== hashCacheRef.current.cond) {
-          hashCacheRef.current.cond = strCond
-          setCondominios(dadosCond)
-          salvarCache('condominios', dadosCond)
-        }
-      }
-
-      if (resForn.ok) {
-        const dadosForn = await resForn.json()
-        if (!respostaDaSessaoAtual()) return
-        const strForn = JSON.stringify(dadosForn)
-        if (strForn !== hashCacheRef.current.forn) {
-          hashCacheRef.current.forn = strForn
-          setFornecedores(dadosForn)
-          salvarCache('fornecedores', dadosForn)
-        }
-      }
-
-      if (resCat.ok) {
-        const dadosCat = await resCat.json()
-        if (!respostaDaSessaoAtual()) return
-        const strCat = JSON.stringify(dadosCat)
-        if (strCat !== hashCacheRef.current.cat) {
-          hashCacheRef.current.cat = strCat
-          setCategorias(dadosCat)
-          salvarCache('categorias', dadosCat)
-        }
-      }
-    } catch {
-      if (respostaDaSessaoAtual()) setBackendOnline(false)
     } finally {
       if (carregamentoGeralRef.current === tokenDestaSessao) carregamentoGeralRef.current = null
       if (forcarIndicador && respostaDaSessaoAtual()) setSincronizando(false)
@@ -1049,9 +1225,11 @@ function App() {
         totApr += (vApr || vSol)
       }
       if (st === 'Finalizada') {
-        const finalReal = vReal || vApr || vSol
-        totReal += finalReal
-        econ += (vSol - finalReal)
+        // Nao substituir um valor realizado ausente por uma estimativa.
+        if (vReal > 0) {
+          totReal += vReal
+          if (vApr > 0) econ += (vApr - vReal)
+        }
       }
     }
 
@@ -1415,7 +1593,10 @@ function App() {
       return
     }
 
-    // Abra a aba no próprio clique para evitar bloqueio de pop-ups após o fetch.
+    // Escapar os dados vindos de vistorias antes de escrever HTML imprimível.
+    const htmlSeguro = valor => String(valor ?? '').replace(/[&<>"']/g, caractere => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[caractere]))
     const janela = window.open('', '_blank')
     setEnviandoRelatorio(true)
     try {
@@ -1424,7 +1605,7 @@ function App() {
       const dados = await res.json()
 
       if (!janela) {
-        mostrarToast('Permita pop-ups no navegador para visualizar o PDF. O envio por e-mail continuará normalmente.', 'error')
+        mostrarToast('Permita pop-ups no navegador para visualizar e imprimir o relatório.', 'error')
       }
 
       const linhasDivergencias = dados.divergencias.length === 0 ? `
@@ -1436,21 +1617,21 @@ function App() {
       ` : dados.divergencias.map((d, index) => `
         <tr style="background: ${index % 2 === 0 ? '#ffffff' : '#f8fafc'}; page-break-inside: avoid;">
           <td style="padding: 12px 14px; border: 1px solid #cbd5e1; vertical-align: top;">
-            <div style="font-weight: 700; color: #0f172a; font-size: 13px;">${d.atividade}</div>
+            <div style="font-weight: 700; color: #0f172a; font-size: 13px;">${htmlSeguro(d.atividade)}</div>
             <div style="font-size: 11px; color: #64748b; margin-top: 4px;">
-              <span><strong>Frequência:</strong> ${d.frequencia}</span> | 
+              <span><strong>Frequência:</strong> ${htmlSeguro(d.frequencia)}</span> |
               <span><strong>Data:</strong> ${formatarDataHora(d.data_ocorrencia)}</span>
             </div>
             <div style="font-size: 11px; color: #334155; margin-top: 2px;">
-              <strong>Vistoriador:</strong> ${d.responsavel}
+              <strong>Vistoriador:</strong> ${htmlSeguro(d.responsavel)}
             </div>
           </td>
           <td style="padding: 12px 14px; border: 1px solid #cbd5e1; vertical-align: top; color: #b91c1c; font-size: 12.5px; line-height: 1.45;">
-            ${d.relato}
+            ${htmlSeguro(d.relato)}
             ${d.tem_foto ? '<div style="margin-top: 6px; font-size: 11px; color: #2563eb; font-weight: 600;">[Evidência fotográfica anexada no sistema]</div>' : ''}
           </td>
           <td style="padding: 12px 14px; border: 1px solid #cbd5e1; vertical-align: top; background: #fffbeb; color: #92400e; font-size: 12.5px; line-height: 1.45; font-weight: 600;">
-            ${d.plano_acao}
+            ${htmlSeguro(d.plano_acao)}
           </td>
         </tr>
       `).join('')
@@ -1460,7 +1641,7 @@ function App() {
         <html lang="pt-BR">
         <head>
           <meta charset="utf-8">
-          <title>Relatório de Divergências - ${dados.condominio}</title>
+          <title>Relatório de Divergências - ${htmlSeguro(dados.condominio)}</title>
           <style>
             @page { size: A4 portrait; margin: 15mm; }
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -1481,7 +1662,7 @@ function App() {
             <div class="title-area">
               <h1>HAIZE SÍNDICO PROFISSIONAL</h1>
               <p>Relatório de Auditoria e Divergências de Vistoria</p>
-              <p style="margin-top: 6px;"><strong>Condomínio:</strong> ${dados.condominio} | <strong>Emissão:</strong> ${new Date().toLocaleDateString('pt-BR')}</p>
+              <p style="margin-top: 6px;"><strong>Condomínio:</strong> ${htmlSeguro(dados.condominio)} | <strong>Emissão:</strong> ${new Date().toLocaleDateString('pt-BR')}</p>
             </div>
             <div class="kpi-badge">
               <span class="label">Total de Divergências</span>
@@ -2059,6 +2240,8 @@ function App() {
         }
       }
 
+      versaoMutacoesSolicitacoesRef.current += 1
+      invalidarCacheFinanceiro(cacheFinanceiroRef.current)
       setSolicitacoes(prev => {
         const novaLista = editando
           ? prev.map(s => s.id === editando.id ? criadaOuAtualizada : s)
@@ -2085,23 +2268,49 @@ function App() {
   }
 
   async function abrirSolicitacao(solicitacao) {
+    const versao = ++versaoDetalhesSolicitacaoRef.current
+    const token = usuarioLogado?.token
+    const salvo = cacheDetalhesSolicitacaoRef.current.get(solicitacao.id)
     setSolicitacaoSelecionada(solicitacao)
-    setHistoricoSolicitacao([])
-    setAnexosSolicitacao([])
+    setHistoricoSolicitacao(salvo?.historico || [])
+    setAnexosSolicitacao(salvo?.anexos || [])
+    setCarregandoDetalhesSolicitacao(true)
     try {
-      const [resHist, resAnexos] = await Promise.all([
-        fetch(`${API_URL}/solicitacoes/${solicitacao.id}/historico`, { headers: getAuthHeaders() }),
-        fetch(`${API_URL}/solicitacoes/${solicitacao.id}/anexos`, { headers: getAuthHeaders() })
-      ])
-      if (resHist.ok) setHistoricoSolicitacao(await resHist.json())
-      if (resAnexos.ok) setAnexosSolicitacao(await resAnexos.json())
+      // Uma requisicao em vez de duas; a janela abre imediatamente.
+      const res = await fetch(`${API_URL}/express/solicitacoes/${solicitacao.id}/detalhes`, {
+        headers: getAuthHeaders(), cache: 'no-store'
+      })
+      if (!res.ok) throw new Error(await extrairErro(res, 'Não foi possível consultar os detalhes.'))
+      const dados = await res.json()
+      if (!Array.isArray(dados.historico) || !Array.isArray(dados.anexos)) {
+        throw new Error('A API retornou detalhes inválidos.')
+      }
+      if (versao !== versaoDetalhesSolicitacaoRef.current || token !== tokenSessaoRef.current) return
+      setHistoricoSolicitacao(dados.historico)
+      setAnexosSolicitacao(dados.anexos)
+      const cache = cacheDetalhesSolicitacaoRef.current
+      cache.set(solicitacao.id, dados)
+      if (cache.size > 10) cache.delete(cache.keys().next().value)
     } catch (erro) {
-      mostrarToast('Não foi possível atualizar o histórico ou os anexos desta solicitação.', 'error')
-      if (import.meta.env.DEV) console.debug('Detalhes da solicitação:', erro)
+      if (versao === versaoDetalhesSolicitacaoRef.current && token === tokenSessaoRef.current) {
+        cacheDetalhesSolicitacaoRef.current.delete(solicitacao.id)
+        setHistoricoSolicitacao([])
+        setAnexosSolicitacao([])
+        mostrarToast('Não foi possível atualizar o histórico ou os anexos desta solicitação.', 'error')
+        if (import.meta.env.DEV) console.debug('Detalhes da solicitação:', erro)
+      }
+    } finally {
+      if (versao === versaoDetalhesSolicitacaoRef.current) setCarregandoDetalhesSolicitacao(false)
     }
   }
 
-  function fecharSolicitacao() { setSolicitacaoSelecionada(null); setHistoricoSolicitacao([]); setAnexosSolicitacao([]) }
+  function fecharSolicitacao() {
+    versaoDetalhesSolicitacaoRef.current += 1
+    setSolicitacaoSelecionada(null)
+    setHistoricoSolicitacao([])
+    setAnexosSolicitacao([])
+    setCarregandoDetalhesSolicitacao(false)
+  }
 
   async function fazerUploadAnexo(evento, tipoDocumento) {
     const arquivo = evento.target.files[0]
@@ -2129,6 +2338,7 @@ function App() {
       }
       const novoAnexo = await res.json()
       setAnexosSolicitacao(prev => [...prev, novoAnexo])
+      cacheDetalhesSolicitacaoRef.current.delete(solicitacaoSelecionada.id)
       mostrarToast('Arquivo anexado com sucesso!', 'success')
     } catch (e) {
       mostrarToast(e.message, 'error')
@@ -2137,79 +2347,94 @@ function App() {
     }
   }
 
-  function aprovarSolicitacao(solicitacao) {
-    pedirInput('Aprovar solicitação', 'Informe o valor aprovado para essa compra:', String(aprovado(solicitacao) || solicitado(solicitacao) || ''), async v => {
-      const vNum = numero(v)
-      if (vNum <= 0) { mostrarToast('O valor aprovado deve ser maior que zero.', 'error'); return }
-
+  async function atualizarStatusCompraConfirmado(solicitacao, payload, mensagem) {
+    if (operacaoCompraRef.current) return
+    const chave = `status:${solicitacao.id}`
+    const tokenNoInicio = usuarioLogado?.token
+    const operacao = { chave, token: tokenNoInicio }
+    operacaoCompraRef.current = operacao
+    setOperacaoCompraEmAndamento(chave)
+    try {
+      const res = await fetch(`${API_URL}/solicitacoes/${solicitacao.id}/status`, {
+        method: 'PUT', headers: getAuthHeaders(), body: JSON.stringify(payload)
+      })
+      if (!res.ok) throw new Error(await extrairErro(res, 'Erro ao atualizar a solicitação.'))
+      const atualizada = await res.json()
+      if (atualizada?.id !== solicitacao.id || atualizada?.status !== payload.status) {
+        throw new Error('O servidor não confirmou o novo status. Consulte o histórico.')
+      }
+      if (tokenSessaoRef.current !== tokenNoInicio) return
+      // Nunca marcar aprovada/reprovada apenas por otimismo: requer commit do banco.
+      versaoMutacoesSolicitacoesRef.current += 1
+      invalidarCacheFinanceiro(cacheFinanceiroRef.current)
+      cacheDetalhesSolicitacaoRef.current.delete(solicitacao.id)
+      setSolicitacoes(prev => {
+        const lista = prev.map(s => s.id === solicitacao.id ? { ...s, ...atualizada } : s)
+        salvarCache('solicitacoes', lista)
+        hashCacheRef.current.sol = JSON.stringify(lista)
+        return lista
+      })
       fecharSolicitacao()
-      setSolicitacoes(prev => prev.map(s => s.id === solicitacao.id ? { ...s, status: 'Aprovada', valor_aprovado: vNum } : s))
-      mostrarToast('Solicitação aprovada com sucesso.', 'success')
-
-      try {
-        const res = await fetch(`${API_URL}/solicitacoes/${solicitacao.id}/status`, {
-          method: 'PUT',
-          headers: getAuthHeaders(),
-          body: JSON.stringify({ status: 'Aprovada', valor_aprovado: vNum })
-        })
-        if (!res.ok) throw new Error(await extrairErro(res, 'Erro ao aprovar solicitação.'))
+      mostrarToast(mensagem, 'success')
+      if (payload.status === 'Aprovada') {
         dispararNotificacaoNativa('Solicitação Aprovada', `O pedido ${solicitacao.numero} foi aprovado.`)
-        carregarDados(false)
-      } catch (e) {
+      }
+    } catch (e) {
+      if (tokenSessaoRef.current === tokenNoInicio) {
         mostrarToast(e.message, 'error')
         carregarDados(false)
       }
+    } finally {
+      if (operacaoCompraRef.current === operacao) {
+        operacaoCompraRef.current = null
+        setOperacaoCompraEmAndamento(null)
+      }
+    }
+  }
+
+  function aprovarSolicitacao(solicitacao) {
+    if (operacaoCompraRef.current) return
+    pedirInput('Aprovar solicitação', 'Informe o valor aprovado para essa compra:', String(aprovado(solicitacao) || solicitado(solicitacao) || ''), v => {
+      const vNum = numero(v)
+      if (vNum <= 0) { mostrarToast('O valor aprovado deve ser maior que zero.', 'error'); return }
+      return atualizarStatusCompraConfirmado(
+        solicitacao, { status: 'Aprovada', valor_aprovado: vNum },
+        'Solicitação aprovada com sucesso.'
+      )
     })
   }
 
   function solicitarAjuste(solicitacao) {
-    pedirInput('Solicitar Ajuste', 'Informe o motivo ou o que precisa ser corrigido pelo solicitante:', solicitacao.motivo_ajuste || '', async motivo => {
+    if (operacaoCompraRef.current) return
+    pedirInput('Solicitar Ajuste', 'Informe o motivo ou o que precisa ser corrigido pelo solicitante:', solicitacao.motivo_ajuste || '', motivo => {
       if (!motivo || !motivo.trim()) { mostrarToast('Informe o motivo do ajuste.', 'error'); return }
-
-      fecharSolicitacao()
-      setSolicitacoes(prev => prev.map(s => s.id === solicitacao.id ? { ...s, status: 'Ajuste solicitado', motivo_ajuste: motivo.trim() } : s))
-      mostrarToast('Ajuste solicitado ao autor.', 'success')
-
-      try {
-        const res = await fetch(`${API_URL}/solicitacoes/${solicitacao.id}/status`, {
-          method: 'PUT',
-          headers: getAuthHeaders(),
-          body: JSON.stringify({ status: 'Ajuste solicitado', motivo_ajuste: motivo.trim() })
-        })
-        if (!res.ok) throw new Error(await extrairErro(res, 'Erro ao solicitar ajuste.'))
-        carregarDados(false)
-      } catch (e) {
-        mostrarToast(e.message, 'error')
-        carregarDados(false)
-      }
+      return atualizarStatusCompraConfirmado(
+        solicitacao, { status: 'Ajuste solicitado', motivo_ajuste: motivo.trim() },
+        'Ajuste solicitado ao autor.'
+      )
     })
   }
 
   function reprovarSolicitacao(solicitacao) {
-    pedirInput('Reprovar Solicitação', 'Informe o motivo da reprovação:', '', async motivo => {
+    if (operacaoCompraRef.current) return
+    pedirInput('Reprovar Solicitação', 'Informe o motivo da reprovação:', '', motivo => {
       if (!motivo || !motivo.trim()) { mostrarToast('Informe o motivo da reprovação.', 'error'); return }
-
-      fecharSolicitacao()
-      setSolicitacoes(prev => prev.map(s => s.id === solicitacao.id ? { ...s, status: 'Reprovada', motivo_ajuste: motivo.trim() } : s))
-      mostrarToast('Solicitação reprovada.', 'success')
-
-      try {
-        const res = await fetch(`${API_URL}/solicitacoes/${solicitacao.id}/status`, {
-          method: 'PUT',
-          headers: getAuthHeaders(),
-          body: JSON.stringify({ status: 'Reprovada', motivo_ajuste: motivo.trim() })
-        })
-        if (!res.ok) throw new Error(await extrairErro(res, 'Erro ao reprovar solicitação.'))
-        carregarDados(false)
-      } catch (e) {
-        mostrarToast(e.message, 'error')
-        carregarDados(false)
-      }
+      return atualizarStatusCompraConfirmado(
+        solicitacao, { status: 'Reprovada', motivo_ajuste: motivo.trim() },
+        'Solicitação reprovada.'
+      )
     }, true)
   }
 
   function iniciarExecucao(solicitacao) {
+    if (operacaoCompraRef.current) return
     confirmarAcao('Executar solicitação', `Deseja iniciar a execução da compra ${solicitacao.numero || ''}?`, async () => {
+      if (operacaoCompraRef.current) return
+      const chave = `iniciar:${solicitacao.id}`
+      const tokenNoInicio = usuarioLogado?.token
+      const operacao = { chave, token: tokenNoInicio }
+      operacaoCompraRef.current = operacao
+      setOperacaoCompraEmAndamento(chave)
       try {
         const res = await fetch(`${API_URL}/solicitacoes/${solicitacao.id}/iniciar-execucao`, {
           method: 'PUT',
@@ -2217,23 +2442,48 @@ function App() {
           body: JSON.stringify({ observacao_execucao: '' })
         })
         if (!res.ok) throw new Error(await extrairErro(res, 'Erro ao executar a solicitação.'))
-        // Só confirmar visualmente após a API aceitar a operação.
-        setSolicitacoes(prev => prev.map(s => s.id === solicitacao.id ? { ...s, status: 'Em execução' } : s))
+        const atualizada = await res.json()
+        if (atualizada?.id !== solicitacao.id || atualizada?.status !== 'Em execução') {
+          throw new Error('O servidor não confirmou o início da execução.')
+        }
+        if (tokenSessaoRef.current !== tokenNoInicio) return
+        versaoMutacoesSolicitacoesRef.current += 1
+        invalidarCacheFinanceiro(cacheFinanceiroRef.current)
+        cacheDetalhesSolicitacaoRef.current.delete(solicitacao.id)
+        setSolicitacoes(prev => {
+          const lista = prev.map(s => s.id === solicitacao.id ? { ...s, ...atualizada } : s)
+          salvarCache('solicitacoes', lista)
+          hashCacheRef.current.sol = JSON.stringify(lista)
+          return lista
+        })
         fecharSolicitacao()
         mostrarToast('Solicitação enviada para execução!', 'success')
       } catch (e) {
-        mostrarToast(e.message, 'error')
+        if (tokenSessaoRef.current === tokenNoInicio) {
+          mostrarToast(e.message, 'error')
+          carregarDados(false)
+        }
       } finally {
-        carregarDados(false)
+        if (operacaoCompraRef.current === operacao) {
+          operacaoCompraRef.current = null
+          setOperacaoCompraEmAndamento(null)
+        }
       }
     })
   }
 
   function finalizarSolicitacao(solicitacao) {
+    if (operacaoCompraRef.current) return
     pedirInput('Finalizar solicitação', 'Informe o valor realmente realizado/pago:', String(realizado(solicitacao) || aprovado(solicitacao) || solicitado(solicitacao) || ''), async v => {
       const vNum = numero(v)
       if (!Number.isFinite(vNum) || vNum <= 0) { mostrarToast('O valor realizado deve ser maior que zero.', 'error'); return }
-
+      if (operacaoCompraRef.current) return
+      const chave = `finalizar:${solicitacao.id}`
+      const tokenNoInicio = usuarioLogado?.token
+      const operacao = { chave, token: tokenNoInicio }
+      operacaoCompraRef.current = operacao
+      // Feedback imediato sem fingir que a compra foi concluida antes da API responder.
+      setOperacaoCompraEmAndamento(chave)
       try {
         const res = await fetch(`${API_URL}/solicitacoes/${solicitacao.id}/finalizar`, {
           method: 'PUT',
@@ -2242,15 +2492,34 @@ function App() {
         })
         if (!res.ok) throw new Error(await extrairErro(res, 'Erro ao finalizar solicitação.'))
         const atualizada = await res.json()
-        // Só altera o estado local depois que o servidor confirmou a compra.
-        setSolicitacoes(prev => prev.map(s => s.id === solicitacao.id ? { ...s, ...atualizada } : s))
+        if (atualizada?.id !== solicitacao.id || atualizada?.status !== 'Finalizada') {
+          throw new Error('O servidor não confirmou a finalização. Atualize os dados antes de tentar novamente.')
+        }
+        if (tokenSessaoRef.current !== tokenNoInicio) return
+        // Resposta confirmada: atualiza imediatamente estado, cache e indicadores.
+        versaoMutacoesSolicitacoesRef.current += 1
+        invalidarCacheFinanceiro(cacheFinanceiroRef.current)
+        cacheDetalhesSolicitacaoRef.current.delete(solicitacao.id)
+        setSolicitacoes(prev => {
+          const lista = prev.map(s => s.id === solicitacao.id ? { ...s, ...atualizada } : s)
+          salvarCache('solicitacoes', lista)
+          hashCacheRef.current.sol = JSON.stringify(lista)
+          return lista
+        })
         fecharSolicitacao()
         mostrarToast('Solicitação finalizada!', 'success')
         dispararNotificacaoNativa('Solicitação Finalizada', `O pedido ${solicitacao.numero} foi concluído com sucesso.`)
       } catch (e) {
-        mostrarToast(e.message, 'error')
+        if (tokenSessaoRef.current === tokenNoInicio) {
+          mostrarToast(e.message, 'error')
+          // Se a rede cair depois do commit, atualiza o estado a partir do servidor.
+          carregarDados(false)
+        }
       } finally {
-        carregarDados(false)
+        if (operacaoCompraRef.current === operacao) {
+          operacaoCompraRef.current = null
+          setOperacaoCompraEmAndamento(null)
+        }
       }
     })
   }
@@ -2268,6 +2537,9 @@ function App() {
 
         // Só atualiza a tela e o cache depois da confirmação do banco de dados.
         const atualizadas = solicitacoes.filter(s => s.id !== solicitacao.id)
+        versaoMutacoesSolicitacoesRef.current += 1
+        invalidarCacheFinanceiro(cacheFinanceiroRef.current)
+        cacheDetalhesSolicitacaoRef.current.delete(solicitacao.id)
         setSolicitacoes(prev => prev.filter(s => s.id !== solicitacao.id))
         salvarCache('solicitacoes', atualizadas)
         hashCacheRef.current.sol = JSON.stringify(atualizadas)
@@ -2511,21 +2783,65 @@ function App() {
           />
           <div className="login-logo-box" style={{ display: 'none' }}>H</div>
           <span className="eyebrow" style={{ marginBottom: '4px' }}>HAIZE SÍNDICO PROFISSIONAL</span>
-          <h2 style={{ fontSize: '24px', fontWeight: '800', color: '#0f172a', margin: '0 0 6px 0', letterSpacing: '-0.5px' }}>Controladoria</h2>
-          <p style={{ fontSize: '13.5px', color: '#64748b', textAlign: 'center', margin: '0 0 28px 0' }}>Acesse com suas credenciais corporativas.</p>
-          <form onSubmit={fazerLogin} style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div className="form-group">
-              <label>E-mail Corporativo</label>
-              <input type="email" placeholder="nome@haize.com.br" value={emailLogin} onChange={e => setEmailLogin(e.target.value)} required />
-            </div>
-            <div className="form-group">
-              <label>Senha de Acesso</label>
-              <input type="password" placeholder="••••••••" value={senhaLogin} onChange={e => setSenhaLogin(e.target.value)} required />
-            </div>
-            <button type="submit" className="button-primary" disabled={carregandoLogin} style={{ marginTop: '8px', padding: '13px', fontSize: '14.5px', width: '100%' }}>
-              {carregandoLogin ? 'Autenticando...' : 'Entrar na Plataforma'}
-            </button>
+          <h2 style={{ fontSize: '24px', fontWeight: '800', color: '#0f172a', margin: '0 0 6px 0', letterSpacing: '-0.5px' }}>
+            {telaCadastroSolicitante ? 'Criar conta' : 'Controladoria'}
+          </h2>
+          <p style={{ fontSize: '13.5px', color: '#64748b', textAlign: 'center', margin: '0 0 24px 0' }}>
+            {telaCadastroSolicitante
+              ? 'Cadastre-se para enviar e acompanhar solicitações.'
+              : 'Acesse com seu e-mail e senha.'}
+          </p>
+          <form onSubmit={telaCadastroSolicitante ? fazerCadastroSolicitante : fazerLogin} style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {telaCadastroSolicitante ? (
+              <>
+                <div className="form-group">
+                  <label htmlFor="cadastro-nome">Nome completo</label>
+                  <input id="cadastro-nome" type="text" autoComplete="name" placeholder="Seu nome completo" value={nomeCadastro} onChange={e => setNomeCadastro(e.target.value)} minLength={2} maxLength={120} required />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="cadastro-email">E-mail</label>
+                  <input id="cadastro-email" type="email" autoComplete="email" placeholder="seu@email.com" value={emailCadastro} onChange={e => setEmailCadastro(e.target.value)} maxLength={254} required />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="cadastro-senha">Crie uma senha</label>
+                  <input id="cadastro-senha" type="password" autoComplete="new-password" placeholder="Pelo menos 10 caracteres" minLength={10} maxLength={128} value={senhaCadastro} onChange={e => setSenhaCadastro(e.target.value)} required />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="cadastro-confirmacao">Confirme a senha</label>
+                  <input id="cadastro-confirmacao" type="password" autoComplete="new-password" placeholder="Repita a senha" minLength={10} maxLength={128} value={confirmacaoSenhaCadastro} onChange={e => setConfirmacaoSenhaCadastro(e.target.value)} required />
+                </div>
+                <p style={{ margin: 0, padding: '10px 12px', borderRadius: '10px', background: '#f1f5f9', color: '#475569', fontSize: '12px', lineHeight: 1.5 }}>
+                  O cadastro público cria exclusivamente uma conta de <strong>Solicitante</strong>.
+                  Perfis de Controladoria, Financeiro e Zelador são criados pelo administrador.
+                </p>
+                <button type="submit" className="button-primary" disabled={carregandoCadastro} style={{ marginTop: '4px', padding: '13px', fontSize: '14.5px', width: '100%' }}>
+                  {carregandoCadastro ? 'Criando conta...' : 'Criar conta de Solicitante'}
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="form-group">
+                  <label htmlFor="login-email">E-mail</label>
+                  <input id="login-email" type="email" autoComplete="username" placeholder="seu@email.com" value={emailLogin} onChange={e => setEmailLogin(e.target.value)} required />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="login-senha">Senha de acesso</label>
+                  <input id="login-senha" type="password" autoComplete="current-password" placeholder="••••••••" value={senhaLogin} onChange={e => setSenhaLogin(e.target.value)} required />
+                </div>
+                <button type="submit" className="button-primary" disabled={carregandoLogin} style={{ marginTop: '8px', padding: '13px', fontSize: '14.5px', width: '100%' }}>
+                  {carregandoLogin ? 'Autenticando...' : 'Entrar na Plataforma'}
+                </button>
+              </>
+            )}
           </form>
+          <button
+            type="button"
+            onClick={alternarCadastroSolicitante}
+            disabled={carregandoLogin || carregandoCadastro}
+            style={{ marginTop: '18px', border: 0, background: 'transparent', color: '#1d4ed8', textDecoration: 'underline', fontWeight: 700, fontSize: '13px', cursor: 'pointer', padding: '8px' }}
+          >
+            {telaCadastroSolicitante ? 'Já tenho conta — Voltar ao login' : 'Ainda não tenho conta — Criar login'}
+          </button>
         </div>
       </div>
     )
@@ -2544,7 +2860,7 @@ function App() {
       </div>
 
       {dialog.isOpen && (
-        <div className="dialog-overlay" style={{ zIndex: 11000 }} onClick={e => { if (e.target === e.currentTarget) fecharDialog() }}>
+        <div className="dialog-overlay" style={{ zIndex: 11000 }}>
           <div className="dialog-box">
             <h3 style={{ margin: 0, fontSize: '17px', fontWeight: '800', color: '#0f172a' }}>{dialog.title}</h3>
             <p style={{ margin: 0, fontSize: '13.5px', color: '#475569' }}>{dialog.message}</p>
@@ -2561,7 +2877,7 @@ function App() {
 
       {/* POP-UP AUTOMÁTICO: PLANO DE AÇÃO EM CASO DE NÃO CONFORMIDADE */}
       {alertaPlanoAcao && (
-        <div className="modal-overlay" style={{ zIndex: 10000 }} onClick={e => { if (e.target === e.currentTarget) setAlertaPlanoAcao(null) }}>
+        <div className="modal-overlay" style={{ zIndex: 10000 }}>
           <div className="modal" style={{ maxWidth: '520px', borderTop: '6px solid #dc2626' }}>
             <div className="modal-header" style={{ borderBottom: '1px solid #fecaca', background: '#fef2f2' }}>
               <div>
@@ -2741,6 +3057,13 @@ function App() {
               <span>{sincronizando ? 'Sincronizando...' : (backendOnline ? 'Sistema Online' : 'Modo Cache')}</span>
             </div>
 
+            <button type="button" className="haize-push-access" onClick={() => setMostrarInstalacaoPush(true)}
+  aria-label="Instalar aplicativo e ativar notificações no celular"
+  title="Instalar o Controladoria Haize e gerenciar notificações push Android/iOS">
+  <b aria-hidden="true" style={{ fontSize: 16, lineHeight: 1, fontWeight: 'normal' }}>📲</b>
+  <span>Notificações no celular</span>
+</button>
+
             <div style={{ position: 'relative' }}>
                 <button
                   className="icon-button"
@@ -2866,19 +3189,19 @@ function App() {
 
         {(ehControladoria || ehFinanceiro) && pagina === 'financeiro' && (
           <div className="page">
-            <CentralFinanceira key={usuarioLogado.token} apiUrl={API_URL} token={usuarioLogado.token} perfil={usuarioLogado.perfil} />
+            <Suspense fallback={<CarregandoModulo />}><CentralFinanceira key={usuarioLogado.token} apiUrl={API_URL} token={usuarioLogado.token} perfil={usuarioLogado.perfil} cacheRef={cacheFinanceiroRef} /></Suspense>
           </div>
         )}
 
         {ehControladoria && pagina === 'contatos-whatsapp' && (
           <div className="page">
-            <GestaoContatosWhatsApp key={usuarioLogado.token} apiUrl={API_URL} token={usuarioLogado.token} />
+            <Suspense fallback={<CarregandoModulo />}><GestaoContatosWhatsApp key={usuarioLogado.token} apiUrl={API_URL} token={usuarioLogado.token} /></Suspense>
           </div>
         )}
 
-        {!ehFinanceiro && pagina === 'servicos' && (
+        {(ehControladoria || usuarioLogado.perfil === 'Solicitante' || ehChecklist) && pagina === 'servicos' && (
           <div className="page">
-            <CentralServicos key={usuarioLogado.token} apiUrl={API_URL} usuario={usuarioLogado} condominios={condominios} linkServicoId={servicoLinkId} onLinkConcluido={concluirAberturaLink} onAvisosAlterados={carregarAvisosServicos} onAvisosLidos={ids => { const lidos = new Set(ids); setAvisosServicos(atuais => atuais.map(a => lidos.has(a.id) ? { ...a, lida: true } : a)) }} />
+            <Suspense fallback={<CarregandoModulo />}><CentralServicos key={usuarioLogado.token} cacheRef={cacheServicosRef} apiUrl={API_URL} usuario={usuarioLogado} condominios={condominios} linkServicoId={servicoLinkId} onLinkConcluido={concluirAberturaLink} onAvisosAlterados={avisosAlteradosPorAcao} onAvisosLidos={ids => { const lidos = new Set(ids); setAvisosServicos(atuais => atuais.map(a => lidos.has(a.id) ? { ...a, lida: true } : a)) }} /></Suspense>
           </div>
         )}
 
@@ -2991,7 +3314,7 @@ function App() {
                 )}
                 {filtroCondominioChecklist !== 'todos' && (
                   <button type="button" className="button-secondary" onClick={gerarRelatorioDivergenciasPDF} disabled={enviandoRelatorio}>
-                    <IconeHaize nome="file" tamanho={16} /> {enviandoRelatorio ? 'Enviando relatório...' : 'Gerar e enviar PDF'}
+                    <IconeHaize nome="file" tamanho={16} /> {enviandoRelatorio ? 'Gerando relatório...' : 'Gerar e enviar PDF'}
                   </button>
                 )}
               </div>
@@ -3209,7 +3532,7 @@ function App() {
                 <article className={`kpi-card highlight kpi-economia kpi-economia-${classeVariacao(economiaTotal)}`}>
                   <div className="kpi-top"><span>Economia apurada</span><span className="kpi-icon success"><IconeHaize nome="savings" tamanho={20} /></span></div>
                   <strong>{formatarValor(economiaTotal)}</strong>
-                  <span className="kpi-footnote">Diferença entre solicitado e realizado nas finalizadas</span>
+                  <span className="kpi-footnote">Diferença entre aprovado e realizado nas finalizadas com valores registrados</span>
                 </article>
               </div>
             </section>
@@ -3334,18 +3657,9 @@ function App() {
                   <section className="panel analise-grafico-painel">
                     <div className="analise-secao-cabecalho"><div><span className="eyebrow">VISÃO COMPARATIVA</span><h3>Solicitado × Aprovado × Realizado</h3><p>Até 10 condomínios com maior valor solicitado no período.</p></div></div>
                     <div className="analise-chart" style={{ height: Math.max(275, Math.min(510, dadosGraficoCondominios.length * 48 + 95)) }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart layout="vertical" data={dadosGraficoCondominios} margin={{ top: 8, right: 12, left: 3, bottom: 6 }} barCategoryGap="25%">
-                          <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#e3eaf4" />
-                          <XAxis type="number" tickFormatter={v => `R$ ${v >= 1000000 ? `${(v / 1000000).toFixed(1)}mi` : v >= 1000 ? `${Math.round(v / 1000)}mil` : v}`} fontSize={10} tickLine={false} axisLine={false} stroke="#8190a2" />
-                          <YAxis type="category" dataKey="name" width={112} tick={{ fontSize: 10, fill: '#50647e' }} tickFormatter={nome => String(nome).length > 19 ? `${String(nome).slice(0, 18)}…` : nome} tickLine={false} axisLine={false} />
-                          <RechartsTooltip formatter={valor => formatarValor(valor)} cursor={{ fill: '#f4f7fc' }} />
-                          <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '9px' }} />
-                          <Bar name="Solicitado" dataKey="Solicitado" fill="#9aacc7" radius={[0, 4, 4, 0]} isAnimationActive={false} />
-                          <Bar name="Aprovado" dataKey="Aprovado" fill="#356ae6" radius={[0, 4, 4, 0]} isAnimationActive={false} />
-                          <Bar name="Realizado" dataKey="Realizado" fill="#059669" radius={[0, 4, 4, 0]} isAnimationActive={false} />
-                        </BarChart>
-                      </ResponsiveContainer>
+                      <Suspense fallback={<CarregandoModulo />}>
+                        <GraficoCondominios dados={dadosGraficoCondominios} formatarValor={formatarValor} />
+                      </Suspense>
                     </div>
                   </section>
 
@@ -3620,14 +3934,14 @@ function App() {
 
         {/* MODAL: CRIAR OU EDITAR ATIVIDADE DE CHECKLIST */}
         {mostrarModalNovoChecklist && (
-          <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setMostrarModalNovoChecklist(false) }}>
+          <div className="modal-overlay">
             <div className="modal">
               <div className="modal-header">
                 <div>
                   <span className="eyebrow">PLANEJAMENTO OPERACIONAL</span>
                   <h3>{checklistEditando ? 'Editar Atividade de Checklist' : 'Nova Atividade de Checklist'}</h3>
                 </div>
-                <button className="modal-close" onClick={() => setMostrarModalNovoChecklist(false)}>×</button>
+
               </div>
               <div className="modal-body">
                 <form className="form" onSubmit={salvarNovoChecklist}>
@@ -3703,14 +4017,14 @@ function App() {
 
         {/* MODAL: REGISTRAR EXECUÇÃO DO CHECKLIST */}
         {itemChecklistExecutando && (
-          <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget && !salvandoExecucaoChecklist) setItemChecklistExecutando(null) }}>
+          <div className="modal-overlay">
             <div className="modal modal-checklist-execucao" role="dialog" aria-modal="true" aria-labelledby="titulo-modal-vistoria">
               <div className="modal-header">
                 <div>
                   <span className="eyebrow">{itemChecklistExecutando.condominio} • {itemChecklistExecutando.frequencia}</span>
                   <h3 id="titulo-modal-vistoria">{itemChecklistExecutando.titulo}</h3>
                 </div>
-                <button className="modal-close" aria-label="Fechar registro de vistoria" disabled={salvandoExecucaoChecklist} onClick={() => setItemChecklistExecutando(null)}>×</button>
+
               </div>
               <div className="modal-body">
                 <form id="form-registrar-vistoria" className="form" onSubmit={confirmarExecucaoChecklist}>
@@ -3778,7 +4092,7 @@ function App() {
 
         {/* MODAL: HISTÓRICO DE EXECUÇÕES DA ATIVIDADE */}
         {itemChecklistHistorico && (
-          <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setItemChecklistHistorico(null) }}>
+          <div className="modal-overlay">
             <div className="modal modal-large">
               <div className="modal-header">
                 <div>
@@ -3838,7 +4152,7 @@ function App() {
 
         {/* MODAL DE GERENCIAMENTO DE UNIDADES E FRAÇÕES */}
         {condominioUnidades && (
-          <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setCondominioUnidades(null) }}>
+          <div className="modal-overlay">
             <div className="modal modal-large">
               <div className="modal-header">
                 <div>
@@ -3900,7 +4214,7 @@ function App() {
         )}
 
         {solicitacaoSelecionada && (
-          <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) fecharSolicitacao() }}>
+          <div className="modal-overlay">
             <div className="modal modal-large modal-solicitacao">
               <div className="modal-header">
                 <div><span className="eyebrow">SOLICITAÇÃO / DETALHES</span><h3>{solicitacaoSelecionada.numero} • {solicitacaoSelecionada.condominio}</h3><p className="solicitacao-modal-subtitulo">Confira os valores, os anexos e o histórico antes de tomar uma decisão.</p></div>
@@ -3970,7 +4284,7 @@ function App() {
                   <h4 style={{ margin: '0 0 12px 0' }}>Arquivos e Comprovantes</h4>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     {anexosSolicitacao.length === 0 ? (
-                      <div style={{ padding: '14px', background: 'white', border: '1px dashed #cbd5e1', borderRadius: '8px', textAlign: 'center', fontSize: '12.5px', color: '#64748b' }}>Nenhum arquivo anexado ainda.</div>
+                      <div style={{ padding: '14px', background: 'white', border: '1px dashed #cbd5e1', borderRadius: '8px', textAlign: 'center', fontSize: '12.5px', color: '#64748b' }}>{carregandoDetalhesSolicitacao ? 'Atualizando documentos...' : 'Nenhum arquivo anexado ainda.'}</div>
                     ) : (
                       anexosSolicitacao.map(anexo => (
                         <div key={anexo.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', background: 'white', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
@@ -4001,6 +4315,7 @@ function App() {
                 <div style={{ marginTop: '20px' }}>
                   <span className="eyebrow">AUDITORIA</span>
                   <h4 style={{ margin: '0 0 8px 0' }}>Histórico de Eventos</h4>
+                  {carregandoDetalhesSolicitacao && <span role="status" style={{ fontSize: 12, color: '#64748b' }}>Atualizando histórico...</span>}
                   <div className="timeline">
                     {historicoSolicitacao.map(evento => (
                       <div className="timeline-item" key={evento.id}>
@@ -4020,21 +4335,21 @@ function App() {
                 )}
                 {ehControladoria && ['Aprovação pendente', 'Ajuste solicitado'].includes(textoStatus(solicitacaoSelecionada.status)) && (
                   <>
-                    <button className="button-primary" onClick={() => aprovarSolicitacao(solicitacaoSelecionada)}>✓ Aprovar Solicitação</button>
-                    <button className="button-secondary" onClick={() => solicitarAjuste(solicitacaoSelecionada)}>Solicitar Ajuste</button>
-                    <button className="button-danger" onClick={() => reprovarSolicitacao(solicitacaoSelecionada)}>Reprovar</button>
+                    <button className="button-primary" disabled={Boolean(operacaoCompraEmAndamento)} onClick={() => aprovarSolicitacao(solicitacaoSelecionada)}>{operacaoCompraEmAndamento ? '⏳ Confirmando...' : '✓ Aprovar Solicitação'}</button>
+                    <button className="button-secondary" disabled={Boolean(operacaoCompraEmAndamento)} onClick={() => solicitarAjuste(solicitacaoSelecionada)}>Solicitar Ajuste</button>
+                    <button className="button-danger" disabled={Boolean(operacaoCompraEmAndamento)} onClick={() => reprovarSolicitacao(solicitacaoSelecionada)}>Reprovar</button>
                     <button className="button-danger" onClick={() => excluirSolicitacao(solicitacaoSelecionada)}>Excluir</button>
                   </>
                 )}
                 {(ehControladoria || usuarioLogado.perfil === 'Solicitante') && textoStatus(solicitacaoSelecionada.status) === 'Aprovada' && (
                   <>
-                    <button className="button-primary" onClick={() => iniciarExecucao(solicitacaoSelecionada)}>▶ Iniciar Execução</button>
+                    <button className="button-primary" disabled={Boolean(operacaoCompraEmAndamento)} onClick={() => iniciarExecucao(solicitacaoSelecionada)}>{operacaoCompraEmAndamento === `iniciar:${solicitacaoSelecionada.id}` ? '⏳ Iniciando execução...' : '▶ Iniciar Execução'}</button>
                     {ehControladoria && <button className="button-danger" onClick={() => excluirSolicitacao(solicitacaoSelecionada)}>Excluir</button>}
                   </>
                 )}
                 {(ehControladoria || (usuarioLogado.perfil === 'Solicitante' && solicitacaoSelecionada.solicitante_id === usuarioLogado.id)) && textoStatus(solicitacaoSelecionada.status) === 'Em execução' && (
                   <>
-                    <button className="button-primary" style={{ background: '#059669', borderColor: '#059669' }} onClick={() => finalizarSolicitacao(solicitacaoSelecionada)}>✓ Finalizar Compra</button>
+                    <button className="button-primary" style={{ background: '#059669', borderColor: '#059669' }} disabled={Boolean(operacaoCompraEmAndamento)} onClick={() => finalizarSolicitacao(solicitacaoSelecionada)}>{operacaoCompraEmAndamento === `finalizar:${solicitacaoSelecionada.id}` ? '⏳ Finalizando compra...' : '✓ Finalizar Compra'}</button>
                     {ehControladoria && <button className="button-danger" onClick={() => excluirSolicitacao(solicitacaoSelecionada)}>Excluir</button>}
                   </>
                 )}
@@ -4053,11 +4368,11 @@ function App() {
 
         {/* MODAL: CRIAR / EDITAR SOLICITAÇÃO COM ANEXO DE ORÇAMENTO PARA O SOLICITANTE */}
         {mostrarFormulario && (
-          <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) fecharFormulario() }}>
+          <div className="modal-overlay">
             <div className="modal">
               <div className="modal-header">
                 <div><span className="eyebrow">{solicitacaoEditando ? 'EDIÇÃO' : 'NOVA SOLICITAÇÃO'}</span><h3>{solicitacaoEditando ? 'Editar Solicitação' : 'Abrir Solicitação de Compra'}</h3></div>
-                <button type="button" className="modal-close" onClick={fecharFormulario}>×</button>
+
               </div>
               <div className="modal-body">
                 <form className="form" onSubmit={salvarSolicitacao}>
@@ -4151,11 +4466,11 @@ function App() {
         )}
 
         {mostrarFormularioCondominio && (
-          <div className="modal-overlay" style={{ zIndex: 9999 }} onClick={e => { if (e.target === e.currentTarget) fecharFormularioCondominio() }}>
+          <div className="modal-overlay" style={{ zIndex: 9999 }}>
             <div className="modal">
               <div className="modal-header">
                 <div><span className="eyebrow">{condominioEditando ? 'EDIÇÃO' : 'NOVO CADASTRO'}</span><h3>{condominioEditando ? 'Editar Condomínio' : 'Cadastrar Condomínio'}</h3></div>
-                <button type="button" className="modal-close" onClick={fecharFormularioCondominio}>×</button>
+
               </div>
               <div className="modal-body">
                 <form className="form" onSubmit={salvarCondominio}>
@@ -4184,11 +4499,11 @@ function App() {
         )}
 
         {mostrarFormularioCategoria && (
-          <div className="modal-overlay" style={{ zIndex: 9999 }} onClick={e => { if (e.target === e.currentTarget) fecharFormularioCategoria() }}>
+          <div className="modal-overlay" style={{ zIndex: 9999 }}>
             <div className="modal">
               <div className="modal-header">
                 <div><span className="eyebrow">{categoriaEditando ? 'ALÇADAS E REGRAS' : 'NOVO CADASTRO'}</span><h3>{categoriaEditando ? 'Editar Categoria' : 'Cadastrar Categoria'}</h3></div>
-                <button type="button" className="modal-close" onClick={fecharFormularioCategoria}>×</button>
+
               </div>
               <div className="modal-body">
                 <form className="form" onSubmit={salvarCategoria}>
@@ -4245,11 +4560,11 @@ function App() {
         )}
 
         {mostrarFormularioFornecedor && (
-          <div className="modal-overlay" style={{ zIndex: 9999 }} onClick={e => { if (e.target === e.currentTarget) fecharFormularioFornecedor() }}>
+          <div className="modal-overlay" style={{ zIndex: 9999 }}>
             <div className="modal">
               <div className="modal-header">
                 <div><span className="eyebrow">{fornecedorEditando ? 'EDIÇÃO' : 'NOVO CADASTRO'}</span><h3>{fornecedorEditando ? 'Editar Fornecedor' : 'Cadastrar Fornecedor'}</h3></div>
-                <button type="button" className="modal-close" onClick={fecharFormularioFornecedor}>×</button>
+
               </div>
               <div className="modal-body">
                 <form className="form" onSubmit={salvarFornecedor}>
@@ -4278,16 +4593,16 @@ function App() {
         )}
 
         {mostrarWhatsapp && (
-          <PreferenciasWhatsApp apiUrl={API_URL} token={usuarioLogado.token} onClose={() => setMostrarWhatsapp(false)} />
+          <Suspense fallback={<CarregandoModulo />}><PreferenciasWhatsApp apiUrl={API_URL} token={usuarioLogado.token} onClose={() => setMostrarWhatsapp(false)} /></Suspense>
         )}
         {mostrarInstalacaoPush && (
-          <InstalacaoPush apiUrl={API_URL} token={usuarioLogado.token} onClose={() => setMostrarInstalacaoPush(false)} />
+          <Suspense fallback={<CarregandoModulo />}><InstalacaoPush apiUrl={API_URL} token={usuarioLogado.token} onClose={() => setMostrarInstalacaoPush(false)} /></Suspense>
         )}
         {mostrarTrocaSenha && (
-          <div className="modal-overlay" style={{ zIndex: 99999 }} onClick={e => { if (e.target === e.currentTarget) setMostrarTrocaSenha(false) }}>
+          <div className="modal-overlay" style={{ zIndex: 99999 }}>
             <div className="modal" style={{ maxWidth: 430 }} role="dialog" aria-modal="true" aria-label="Alterar senha">
               <div className="modal-header"><h3>Alterar minha senha</h3>
-                <button className="modal-close" onClick={() => setMostrarTrocaSenha(false)} aria-label="Fechar">×</button>
+
               </div>
               <form onSubmit={trocarMinhaSenha}>
                 <div className="modal-body" style={{ display: 'grid', gap: 14 }}>

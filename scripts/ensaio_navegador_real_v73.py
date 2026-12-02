@@ -86,7 +86,7 @@ def encerrar(processo):
 def login_tela(pagina, email):
     pagina.goto(FRONTEND, wait_until='domcontentloaded')
     expect(pagina.locator('.login-screen')).to_be_visible()
-    pagina.get_by_placeholder('nome@haize.com.br').fill(email)
+    pagina.locator('#login-email').fill(email)
     pagina.locator('input[type="password"]').fill(SENHA)
     pagina.get_by_role('button', name='Entrar na Plataforma').click()
     expect(pagina.locator('.sidebar-nav')).to_be_visible()
@@ -271,7 +271,7 @@ def homologar_mobile(browser):
         pagina.on('pageerror', lambda e: erros.append(str(e)))
         pagina.goto(FRONTEND, wait_until='domcontentloaded')
         expect(pagina.locator('.login-screen')).to_be_visible()
-        pagina.get_by_placeholder('nome@haize.com.br').fill('zelador.beta@teste.local')
+        pagina.locator('#login-email').fill('zelador.beta@teste.local')
         pagina.locator('input[type="password"]').fill(SENHA)
         pagina.get_by_role('button', name='Entrar na Plataforma').click()
         expect(pagina.locator('.login-screen')).to_have_count(0)

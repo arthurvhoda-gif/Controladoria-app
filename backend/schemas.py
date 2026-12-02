@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any
 
 class LoginRequest(BaseModel):
@@ -11,6 +11,15 @@ class UsuarioCreate(BaseModel):
     senha: str
     perfil: str = 'Solicitante'
     condominio_id: Optional[int] = None
+
+class CadastroPublicoSolicitante(BaseModel):
+    """Somente campos de pessoa fisica, sem qualquer escolha de perfil."""
+    nome: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=254)
+    senha: str = Field(min_length=10, max_length=128)
+
+    model_config = ConfigDict(extra='forbid')
+
 
 class UsuarioResponse(BaseModel):
     id: int

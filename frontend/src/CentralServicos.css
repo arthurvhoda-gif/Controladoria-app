@@ -323,3 +323,70 @@
 .hs-v5-create-photos p{margin:0;color:#70839a;font-size:11.5px;line-height:1.5}
 .hs-v5-upload-error{margin:0;color:#ac2934;font-weight:600;font-size:11.5px}
 @media(max-width:580px){.hs-v5-photo-grid{grid-template-columns:1fr}.hs-v5-photo-thumb{height:200px}.hs-v5-photo-section{margin-top:18px}}
+
+
+/* Express V5.2 — Ficha organizada em blocos recolhiveis. */
+.hs-v4-drawer{width:min(625px,94vw)}
+.hs-v6-drawer-scroll{padding:18px 21px 28px;scrollbar-gutter:stable}
+.hs-v6-task-summary{padding:6px 2px 17px}
+.hs-v6-task-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.hs-v6-task-meta .hs-v3-task-id{margin:0;font-size:10px;font-weight:750;letter-spacing:.6px}
+.hs-v4-drawer .hs-v6-task-summary .hs-v3-detail-title{font-size:21px;line-height:1.3;letter-spacing:-.5px;margin:12px 0 9px;color:#183353}
+.hs-v6-task-stats{display:flex;flex-wrap:wrap;gap:10px 16px;color:#667b97;font-size:12px}
+.hs-v6-task-stats>span{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.hs-v6-task-stats svg{flex-shrink:0;color:#859bb7}
+.hs-v6-fold-list{display:grid;gap:9px}
+.hs-v6-fold{border:1px solid #e0e7f1;background:#fff;border-radius:12px;overflow:hidden;transition:border-color .15s}
+.hs-v6-fold.is-open{border-color:#cbd9ec}
+.hs-v6-fold-main{border-color:#c9d9fc;background:#f6f9ff}
+.hs-v6-fold-main.is-open{border-color:#a9c3fa}
+.hs-v6-fold-heading{padding:0!important;margin:0!important}
+.hs-v6-fold-toggle{font:inherit;width:100%;min-height:69px;display:flex;align-items:center;gap:12px;padding:13px 15px;border:0;background:transparent;text-align:left;cursor:pointer;color:#203b5b}
+.hs-v6-fold-toggle:hover{background:#f8faff}
+.hs-v6-fold-main .hs-v6-fold-toggle:hover{background:#ecf3ff}
+.hs-v6-fold-toggle:focus-visible{outline:2px solid #356ae6;outline-offset:-3px}
+.hs-v6-fold-icon{display:grid;place-items:center;flex-shrink:0;width:36px;height:36px;border-radius:9px;background:#f0f4fb;color:#5579b2}
+.hs-v6-fold-main .hs-v6-fold-icon{background:#e6efff;color:#2563eb}
+.hs-v6-fold-copy{display:grid;gap:3px;flex:1;min-width:0}
+.hs-v6-fold-copy strong{font-size:13px;line-height:1.35;font-weight:780;color:#1e3553}
+.hs-v6-fold-copy small{font-size:11px;line-height:1.35;color:#8797ad;overflow-wrap:anywhere}
+.hs-v6-fold-chevron{display:flex;align-items:center;justify-content:center;color:#9aaac0;transition:transform .16s;flex-shrink:0}
+.hs-v6-fold.is-open .hs-v6-fold-chevron{transform:rotate(180deg)}
+.hs-v6-fold-content{padding:16px 17px 18px;border-top:1px solid #edf1f7}
+.hs-v6-fold-main .hs-v6-fold-content{border-color:#dce7fb;background:#f7faff}
+.hs-v6-fold-main .hs-v3-action{margin:0;padding:0;border:0;background:transparent}
+.hs-v6-fold-main .hs-v3-action-title{display:none}
+.hs-v6-fold-main .hs-v3-action>p{margin:0 0 11px}
+.hs-v6-fold-main .hs-v3-action textarea{min-height:78px}
+.hs-v6-empty-action{margin:0;color:#637996;font-size:12px;line-height:1.55}
+.hs-v6-fold .hs-v3-detail-desc{margin:0 0 14px;color:#506884;font-size:12.5px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.hs-v4-drawer .hs-v6-fold .hs-v3-detail-info{margin:0;gap:11px;padding:13px}
+.hs-v6-fold .hs-v3-team h5:first-child{margin-top:12px}
+.hs-v6-fold .hs-v3-execution-progress{margin:0}
+.hs-v6-fold .hs-v5-photo-section{margin:0;padding:0;border:0}
+.hs-v6-fold .hs-v5-photo-hint{margin:0 0 10px}
+.hs-v6-fold .hs-v5-photo-grid{margin:10px 0}
+.hs-v6-fold .hs-v3-timeline{margin:0}
+@media(max-width:760px){
+  .hs-v4-drawer{width:100vw}
+  .hs-v6-drawer-scroll{padding:15px 14px 24px;scrollbar-gutter:auto}
+  .hs-v4-drawer .hs-v6-task-summary .hs-v3-detail-title{font-size:19px}
+  .hs-v6-fold-toggle{padding:12px;gap:10px;min-height:65px}
+  .hs-v6-fold-content{padding:14px 12px 16px}
+  .hs-v6-fold-copy strong{font-size:12.5px}
+  .hs-v6-fold-copy small{font-size:10.5px}
+}
+@media(prefers-reduced-motion:reduce){
+  .hs-v6-fold,.hs-v6-fold-chevron{transition:none}
+}
+
+
+/* V8.3: evidencia obrigatoria do zelador fica ao lado do botao de conclusao. */
+.hs-v8-evidencia-conclusao{display:grid;gap:9px;padding:13px;margin:12px 0;background:#edf5ff;border:1px solid #bcd4f8;border-radius:12px}
+.hs-v8-evidencia-conclusao>strong{display:flex;align-items:center;gap:8px;font-size:13px;color:#1e4b85}
+.hs-v8-evidencia-conclusao>p{margin:0;color:#435c7c;font-size:12px;line-height:1.5}
+.hs-v8-evidencia-conclusao .hs-v5-upload-label{display:inline-flex;align-items:center;gap:8px;padding:10px 13px;margin:0;background:#fff;border:1px solid #acc8eb;border-radius:9px;color:#224e82;font-size:12px;cursor:pointer;width:fit-content;max-width:100%}
+.hs-v8-evidencia-conclusao input[type=file]{display:block;width:100%;font-size:12px;color:#405c7b}
+.hs-v8-evidencia-conclusao .hs-v8-evidencia-ok{color:#176534;font-weight:650}
+.hs-v8-evidencia-conclusao .hs-v5-photo-selection{margin-top:2px}
+.hs-v8-evidencia-conclusao small{margin:0;font-size:11px;color:#577092}

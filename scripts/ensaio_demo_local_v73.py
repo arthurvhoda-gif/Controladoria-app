@@ -115,7 +115,7 @@ def main():
                 pagina.goto(SITE, wait_until='domcontentloaded')
                 expect(pagina.locator('.login-screen')).to_be_visible()
                 expect(pagina.get_by_text('DEMONSTRAÇÃO LOCAL', exact=False)).to_be_visible()
-                pagina.get_by_placeholder('nome@haize.com.br').fill(
+                pagina.locator('#login-email').fill(
                     'zelador.alfa.demo@local.test')
                 pagina.locator('input[type=password]').fill(
                     'SenhaFicticiaDeTeste123')
@@ -137,7 +137,7 @@ def main():
                 expect(pagina.get_by_role('dialog', name=f'Serviço #{sid}')).to_have_count(0)
                 pagina.get_by_role('button', name='Encerrar Sessão').click()
                 expect(pagina.locator('.login-screen')).to_be_visible()
-                pagina.get_by_placeholder('nome@haize.com.br').fill(
+                pagina.locator('#login-email').fill(
                     'zelador.beta.demo@local.test')
                 pagina.locator('input[type=password]').fill(
                     'SenhaFicticiaDeTeste123')

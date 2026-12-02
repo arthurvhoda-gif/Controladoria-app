@@ -69,8 +69,9 @@ class FilaWhatsAppEventosV62Teste(unittest.TestCase):
         self.autorizar(1, 2, 5, 6)
         servico = self.cenario.novo()
         self.assertEqual(sorted(self.destinatarios(servico['id'])), [2, 5, 6])
-        for uid in (2, 5, 6):
+        for uid in (2, 5):
             self.cenario.acao(servico, uid, 'confirmar')
+        self.cenario.verificar_ciencia_dispensada(servico, 6)
         for uid in (2, 5):
             self.cenario.acao(servico, uid, 'iniciar')
             self.cenario.concluir_com_foto(servico, uid, 'Concluido em teste.')
@@ -89,7 +90,7 @@ class FilaWhatsAppEventosV62Teste(unittest.TestCase):
         self.autorizar(2, 3, 6)
         servico = self.cenario.novo(execs=[2], fisc=[6])
         self.cenario.acao(servico, 2, 'confirmar')
-        self.cenario.acao(servico, 6, 'confirmar')
+        self.cenario.verificar_ciencia_dispensada(servico, 6)
         self.cenario.acao(servico, 2, 'iniciar')
         self.cenario.concluir_com_foto(servico, 2, 'Etapa de teste concluida.')
         antes = len(self.itens(servico['id']))

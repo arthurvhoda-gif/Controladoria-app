@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './CentralFinanceira.css'
+import {
+  buscarListaFinanceira, buscarDetalheFinanceiro, lerListaFinanceira,
+  lerDetalheFinanceiro, invalidarCacheFinanceiro
+} from './cacheFinanceiroExpress'
 
 const moeda = c => c == null ? '—' : (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 const formas = { pix: 'Pix', boleto: 'Boleto bancário', transferencia: 'Transferência bancária', credito: 'Cartão de crédito', debito: 'Cartão de débito', dinheiro: 'Dinheiro', outros: 'Outros' }
@@ -17,7 +21,7 @@ const erroHttp = async res => {
   return typeof info?.detail === 'string' ? info.detail : `Falha na operação (HTTP ${res.status}).`
 }
 
-export default function CentralFinanceira({ apiUrl, token, perfil }) {
+export default function CentralFinanceira({ apiUrl, token, perfil, cacheRef }) {
   const [itens, setItens] = useState([])
   const [selecionado, setSelecionado] = useState(null)
   const [detalhe, setDetalhe] = useState(null)
@@ -32,52 +36,80 @@ export default function CentralFinanceira({ apiUrl, token, perfil }) {
   const [novoUsuario, setNovoUsuario] = useState({ nome: '', email: '', senha: '' })
   const [mostrarCadastro, setMostrarCadastro] = useState(false)
   const chaveRef = useRef(null)
+  const versaoDetalheRef = useRef(0)
+  const prefetchDetalheRef = useRef(null)
+  const [quantidadeVisivel, setQuantidadeVisivel] = useState(80)
   const headers = { Authorization: `Bearer ${token}` }
 
-  // A consulta pura e compartilhada pelo carregamento inicial e pela atualizacao.
-  // Nenhuma resposta pode atravessar sessoes quando o componente desmonta.
-  const buscarSolicitacoes = useCallback(async (signal) => {
-    const res = await fetch(`${apiUrl}/financeiro/solicitacoes`, {
-      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal
-    })
-    if (!res.ok) throw new Error(await erroHttp(res))
-    return res.json()
-  }, [apiUrl, token])
+  // Busca compartilhada com o prefetched do Dashboard. Sem cache no disco.
+  const buscarSolicitacoes = useCallback(
+    (forcar = false) => buscarListaFinanceira(cacheRef.current, apiUrl, token, { forcar }),
+    [apiUrl, token, cacheRef]
+  )
+  const buscarDetalhe = useCallback(
+    (id, forcar = false) => buscarDetalheFinanceiro(cacheRef.current, apiUrl, token, id, { forcar }),
+    [apiUrl, token, cacheRef]
+  )
+
+  const aplicarLista = useCallback(dados => {
+    if (lerListaFinanceira(cacheRef.current, token) !== dados) return
+    setItens(dados.solicitacoes || [])
+    setEstado(`${dados.solicitacoes?.length ?? 0} solicitações listadas (limite de ${dados.limite}).`)
+    setErro('')
+  }, [cacheRef, token])
 
   const carregar = useCallback(async (id = null) => {
-    const data = await buscarSolicitacoes()
-    setItens(data.solicitacoes || [])
-    setEstado(`${data.solicitacoes?.length ?? 0} solicitações listadas (limite de ${data.limite}).`)
+    const versao = ++versaoDetalheRef.current
+    // Atualizacao manual/apos gravacao: consulta nova mesmo com cache recente.
+    const pedidos = [buscarSolicitacoes(true).then(aplicarLista)]
     if (id != null) {
-      const r = await fetch(`${apiUrl}/financeiro/solicitacoes/${id}/lancamentos`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
-      if (!r.ok) throw new Error(await erroHttp(r))
-      const d = await r.json()
-      setDetalhe(d)
-      setSelecionado(id)
+      pedidos.push(buscarDetalhe(id, true).then(d => {
+        if (versao === versaoDetalheRef.current) {
+          setDetalhe(d)
+          setSelecionado(id)
+        }
+      }))
     }
-  }, [apiUrl, token, buscarSolicitacoes])
+    await Promise.all(pedidos)
+  }, [buscarSolicitacoes, buscarDetalhe, aplicarLista])
 
   useEffect(() => {
-    const controller = new AbortController()
-    buscarSolicitacoes(controller.signal)
-      .then(data => {
-        if (controller.signal.aborted) return
-        setItens(data.solicitacoes || [])
-        setEstado(`${data.solicitacoes?.length ?? 0} solicitações listadas (limite de ${data.limite}).`)
-        setErro('')
-      })
-      .catch(e => { if (!controller.signal.aborted) setErro(e.message) })
-    return () => controller.abort()
-  }, [buscarSolicitacoes])
+    let ativo = true
+    buscarSolicitacoes()
+      .then(data => { if (ativo) aplicarLista(data) })
+      .catch(e => { if (ativo) setErro(e.message) })
+    return () => { ativo = false }
+  }, [buscarSolicitacoes, aplicarLista])
 
   const abrir = async id => {
+    const versao = ++versaoDetalheRef.current
     setErro('')
-    setDetalhe(null)
+    // Dados visitados recentemente ficam visiveis imediatamente; so a API
+    // pode validar novas gravacoes financeiras.
+    setDetalhe(lerDetalheFinanceiro(cacheRef.current, token, id))
     setSelecionado(id)
     setVinculoId('')
     setJustificativa('')
-    try { await carregar(id) } catch (e) { setErro(e.message) }
+    buscarSolicitacoes().then(aplicarLista).catch(() => {})
+    try {
+      const dados = await buscarDetalhe(id)
+      if (versao === versaoDetalheRef.current) setDetalhe(dados)
+    } catch (e) {
+      if (versao === versaoDetalheRef.current) setErro(e.message)
+    }
   }
+
+  function agendarPrefetchDetalhe(id) {
+    clearTimeout(prefetchDetalheRef.current)
+    prefetchDetalheRef.current = setTimeout(() => {
+      buscarDetalhe(id).catch(() => {})
+    }, 180)
+  }
+  function cancelarPrefetchDetalhe() {
+    clearTimeout(prefetchDetalheRef.current)
+  }
+  useEffect(() => () => clearTimeout(prefetchDetalheRef.current), [])
+
   const atualizarForm = (campo, valor) => {
     chaveRef.current = null
     setForm(p => ({ ...p, [campo]: valor }))
@@ -107,6 +139,7 @@ export default function CentralFinanceira({ apiUrl, token, perfil }) {
       const res = await fetch(`${apiUrl}/financeiro/solicitacoes/${selecionado}/pagamentos`, { method: 'POST', headers, body: corpo })
       if (!res.ok) throw new Error(await erroHttp(res))
       chaveRef.current = null
+      invalidarCacheFinanceiro(cacheRef.current)
       setForm({ data: hoje(), valor: '', forma: '', observacao: '', arquivo: null })
       const entrada = document.querySelector('#comprovante-financeiro')
       if (entrada) entrada.value = ''
@@ -129,6 +162,7 @@ export default function CentralFinanceira({ apiUrl, token, perfil }) {
         body: JSON.stringify({ motivo: motivo.trim(), chave_operacao: crypto.randomUUID() }),
       })
       if (!res.ok) throw new Error(await erroHttp(res))
+      invalidarCacheFinanceiro(cacheRef.current)
       await carregar(selecionado)
       setEstado('Estorno registrado como novo evento; pagamento original preservado.')
     } catch (e) { setErro(e.message) }
@@ -170,6 +204,7 @@ export default function CentralFinanceira({ apiUrl, token, perfil }) {
         body: JSON.stringify({ usuario_id: Number(vinculoId), justificativa }),
       })
       if (!r.ok) throw new Error(await erroHttp(r))
+      invalidarCacheFinanceiro(cacheRef.current)
       await carregar(selecionado)
       setEstado('Vínculo de usuário corrigido e auditado.')
     } catch (e) { setErro(e.message) }
@@ -193,10 +228,16 @@ export default function CentralFinanceira({ apiUrl, token, perfil }) {
     finally { setProcessando(false) }
   }
 
-  const filtrados = itens.filter(i => [i.numero, i.condominio, i.fornecedor, i.descricao, i.categoria].some(v =>
-    String(v || '').toLocaleLowerCase('pt-BR').includes(busca.toLocaleLowerCase('pt-BR'))))
-  const sum = itens.reduce((acc, item) => acc + (item.pago_centavos || 0), 0)
-  const excesso = itens.reduce((acc, item) => acc + (item.excedente_centavos || 0), 0)
+  const filtrados = useMemo(() => {
+    const consulta = busca.toLocaleLowerCase('pt-BR')
+    return itens.filter(i => [i.numero, i.condominio, i.fornecedor, i.descricao, i.categoria].some(v =>
+      String(v || '').toLocaleLowerCase('pt-BR').includes(consulta)))
+  }, [itens, busca])
+  const itensVisiveis = filtrados.slice(0, quantidadeVisivel)
+  const { sum, excesso } = useMemo(() => itens.reduce((acc, item) => ({
+    sum: acc.sum + (item.pago_centavos || 0),
+    excesso: acc.excesso + (item.excedente_centavos || 0)
+  }), { sum: 0, excesso: 0 }), [itens])
   const excessoFinal = itens.reduce((acc, item) => acc + (item.excedente_realizado_centavos || 0), 0)
   const estornos = new Set((detalhe?.lancamentos || []).filter(i => i.tipo === 'estorno').map(i => i.estorno_de_id))
 
@@ -227,18 +268,19 @@ export default function CentralFinanceira({ apiUrl, token, perfil }) {
     <div className="fin-layout">
       <section className="fin-card fin-lista">
         <label htmlFor="busca-financeiro">Buscar solicitação</label>
-        <input id="busca-financeiro" type="search" value={busca} onChange={e => setBusca(e.target.value)} placeholder="Código, condomínio, fornecedor..." />
+        <input id="busca-financeiro" type="search" value={busca} onChange={e => { setBusca(e.target.value); setQuantidadeVisivel(80) }} placeholder="Código, condomínio, fornecedor..." />
         <div className="fin-linhas" role="list">
-          {filtrados.map(i => <button role="listitem" type="button" key={i.solicitacao_id} onClick={() => abrir(i.solicitacao_id)} className={`fin-linha ${selecionado === i.solicitacao_id ? 'fin-ativa' : ''}`}>
+          {itensVisiveis.map(i => <button role="listitem" type="button" key={i.solicitacao_id} onMouseEnter={() => agendarPrefetchDetalhe(i.solicitacao_id)} onMouseLeave={cancelarPrefetchDetalhe} onFocus={() => agendarPrefetchDetalhe(i.solicitacao_id)} onBlur={cancelarPrefetchDetalhe} onClick={() => abrir(i.solicitacao_id)} className={`fin-linha ${selecionado === i.solicitacao_id ? 'fin-ativa' : ''}`}>
             <span className="fin-linha-top"><strong>{i.numero}</strong><small>{i.status}</small></span>
             <span>{i.condominio} · {i.fornecedor}</span>
             <span className="fin-linha-valor">Pago: <b>{moeda(i.pago_centavos)}</b>{i.alerta_sobrepagamento && <em>Acima do aprovado {moeda(i.excedente_centavos)}</em>}{i.excedente_realizado_centavos > 0 && <em className="fin-warning-text">Divergência sobre valor final {moeda(i.excedente_realizado_centavos)}</em>}</span>
           </button>)}
+          {filtrados.length > quantidadeVisivel && <button className="button-secondary" type="button" onClick={() => setQuantidadeVisivel(q => q + 80)}>Mostrar mais ({filtrados.length - quantidadeVisivel} restantes)</button>}
           {!filtrados.length && <p className="fin-vazio">Nenhuma solicitação localizada.</p>}
         </div>
       </section>
       <section className="fin-card fin-detalhe">
-        {!detalhe ? <div className="fin-vazio">Selecione uma solicitação para acompanhar pagamentos e comprovantes.</div> : <>
+        {!detalhe ? <div className="fin-vazio">{selecionado != null ? 'Carregando detalhes e lançamentos...' : 'Selecione uma solicitação para acompanhar pagamentos e comprovantes.'}</div> : <>
           <header><h3>{detalhe.resumo.numero} · {detalhe.resumo.condominio}</h3><p>{detalhe.resumo.descricao}</p></header>
           <div className="fin-resumo">
             <span>Valor solicitado <b>{moeda(detalhe.resumo.solicitado_centavos)}</b></span>

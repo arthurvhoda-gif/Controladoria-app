@@ -8,6 +8,9 @@ import logging
 import hmac
 from math import isfinite
 from fractions import Fraction
+from time import perf_counter, monotonic
+from collections import deque
+from threading import Lock
 import unicodedata
 from datetime import timedelta
 from html import escape
@@ -19,6 +22,7 @@ from typing import Optional, List
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Query, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy import text, inspect, or_, and_
 from reportlab.lib import colors
@@ -31,6 +35,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, 
 import models
 import schemas
 from database import engine, SessionLocal
+import diagnostico_latencia_v84e as diagnostico_latencia
 from pydantic import BaseModel
 import auth_utils
 from armazenamento_drive_v72 import (
@@ -39,12 +44,12 @@ from armazenamento_drive_v72 import (
 from arquivos_seguros import (
     salvar_upload_local, MAX_ANEXO_SOLICITACAO, MAX_FOTO_CHECKLIST
 )
-from servicos_api import router as servicos_router
 from usuarios_pendencias import contar_servicos_pendentes
+from servicos_api import router as servicos_router
 from whatsapp_alertas import router as whatsapp_router
-from financeiro_api import router as financeiro_router
 from push_api import router as push_router
 import push_automatico
+from financeiro_api import router as financeiro_router
 
 # Cria todas as tabelas caso ainda não existam
 models.Base.metadata.create_all(bind=engine)
@@ -54,6 +59,7 @@ app.include_router(servicos_router)
 app.include_router(whatsapp_router)
 app.include_router(financeiro_router)
 app.include_router(push_router)
+diagnostico_latencia.instalar(engine)
 
 # A autenticação é validada no servidor, inclusive em downloads e fotografias.
 # OPTIONS é liberado para permitir o preflight do navegador (CORS).
@@ -65,6 +71,14 @@ def _permissao_rota(method: str, path: str, perfil: str) -> bool:
     solicitante = perfil == 'Solicitante'
     vistoriador = perfil == 'Checklist'
     financeiro = perfil == 'Financeiro'
+    if path in ('/express/catalogos', '/express/inicializacao') and method == 'GET':
+        return gestor or solicitante
+    if method == 'GET' and re.fullmatch(r'/express/solicitacoes/\d+/detalhes', path):
+        return gestor or solicitante
+    if path == '/servicos/painel' and method == 'GET':
+        return gestor or solicitante or vistoriador
+    if re.fullmatch(r'/servicos/\d+/visao', path) and method == 'GET':
+        return gestor or solicitante or vistoriador
     if path == '/financeiro/solicitacoes' and method == 'GET':
         return gestor or financeiro
     if re.fullmatch(r'/financeiro/solicitacoes/\d+/lancamentos', path) and method == 'GET':
@@ -168,8 +182,13 @@ def _permissao_rota(method: str, path: str, perfil: str) -> bool:
     return False
 
 
-def _solicitacao_visivel(db: Session, user, sol_id: int):
-    sol = db.query(models.Solicitacao).filter(models.Solicitacao.id == sol_id).first()
+def _solicitacao_visivel(db: Session, user, sol_id: int, *, bloquear=False):
+    query = db.query(models.Solicitacao).filter(
+        models.Solicitacao.id == sol_id
+    )
+    if bloquear:
+        query = query.with_for_update()
+    sol = query.first()
     if not sol:
         raise HTTPException(status_code=404, detail='Solicitação não encontrada.')
     if user.auth_user_role != 'Controladoria' and sol.solicitante_id != user.auth_user_id:
@@ -177,45 +196,158 @@ def _solicitacao_visivel(db: Session, user, sol_id: int):
     return sol
 
 
+
 @app.middleware('http')
 async def proteger_api(request: Request, call_next):
+    inicio_requisicao = perf_counter()
     path, method = request.url.path, request.method.upper()
-    if method == 'OPTIONS' or (method == 'GET' and path in ('/', '/status', '/docs', '/openapi.json', '/redoc')) or (method == 'POST' and path == '/login'):
-        return await call_next(request)
 
-    # Endpoint exclusivo do gatilho diário do Google Apps Script.
-    # Nenhum dado pessoal é retornado sem a chave forte do servidor.
-    if method == 'POST' and path == '/automacoes/checklists/atrasos':
-        chave = os.getenv('AUTOMATION_SECRET', '').strip()
-        recebida = request.headers.get('X-Haize-Automation', '')
-        if not chave or len(chave) < 32 or not hmac.compare_digest(recebida, chave):
-            return JSONResponse(status_code=403, content={'detail': 'Automação não autorizada.'})
-        return await call_next(request)
+    # V8.4-E: inicia a medicao antes da autenticacao para
+    # contabilizar tambem as consultas de validacao da sessao.
+    # Desativado por padrao e restrito a rotas GET fixas.
+    medicao_token = diagnostico_latencia.iniciar(method, path)
+    resposta = None
 
-    authorization = request.headers.get('authorization', '')
-    if not authorization.lower().startswith('bearer '):
-        return JSONResponse(status_code=401, content={'detail': 'Faça login para continuar.'})
-    token = authorization[7:].strip()
     try:
-        claims = auth_utils.decode_token(token)
-        uid = int(claims['sub'])
-        if uid <= 0:
-            raise ValueError('ID inválido')
-        with SessionLocal() as session:
-            user = session.query(models.Usuario).filter(models.Usuario.id == uid).first()
-            if not user or not auth_utils.token_matches_user(claims, user):
-                raise ValueError('Usuário inválido')
-            request.state.auth_user_id = user.id
-            request.state.auth_user_name = user.nome
-            request.state.auth_user_role = user.perfil
-            request.state.auth_condominio_id = user.condominio_id
-            perfil = user.perfil
-    except Exception:
-        return JSONResponse(status_code=401, content={'detail': 'Sessão inválida ou expirada. Entre novamente.'})
+        if (
+            method == 'OPTIONS'
+            or (
+                method == 'GET'
+                and path in (
+                    '/', '/status', '/docs',
+                    '/openapi.json', '/redoc'
+                )
+            )
+            or (method == 'POST' and path in ('/login', '/cadastro/solicitante'))
+        ):
+            resposta = await call_next(request)
+            return resposta
 
-    if not _permissao_rota(method, path, perfil):
-        return JSONResponse(status_code=403, content={'detail': 'Seu perfil não tem permissão para esta operação.'})
-    return await call_next(request)
+        # Endpoint exclusivo do gatilho diario do Google Apps Script.
+        if (
+            method == 'POST'
+            and path == '/automacoes/checklists/atrasos'
+        ):
+            chave = os.getenv('AUTOMATION_SECRET', '').strip()
+            recebida = request.headers.get(
+                'X-Haize-Automation', ''
+            )
+
+            if (
+                not chave
+                or len(chave) < 32
+                or not hmac.compare_digest(recebida, chave)
+            ):
+                resposta = JSONResponse(
+                    status_code=403,
+                    content={'detail': 'Automação não autorizada.'}
+                )
+                return resposta
+
+            resposta = await call_next(request)
+            return resposta
+
+        authorization = request.headers.get(
+            'authorization', ''
+        )
+
+        if not authorization.lower().startswith('bearer '):
+            resposta = JSONResponse(
+                status_code=401,
+                content={'detail': 'Faça login para continuar.'}
+            )
+            return resposta
+
+        token = authorization[7:].strip()
+
+        try:
+            claims = auth_utils.decode_token(token)
+            uid = int(claims['sub'])
+
+            if uid <= 0:
+                raise ValueError('ID inválido')
+
+            with SessionLocal() as session:
+                user = (
+                    session.query(models.Usuario)
+                    .filter(models.Usuario.id == uid)
+                    .first()
+                )
+
+                if (
+                    not user
+                    or not auth_utils.token_matches_user(
+                        claims, user
+                    )
+                ):
+                    raise ValueError('Usuário inválido')
+
+                request.state.auth_user_id = user.id
+                request.state.auth_user_name = user.nome
+                request.state.auth_user_role = user.perfil
+                request.state.auth_condominio_id = (
+                    user.condominio_id
+                )
+                perfil = user.perfil
+
+        except Exception:
+            resposta = JSONResponse(
+                status_code=401,
+                content={
+                    'detail':
+                    'Sessão inválida ou expirada. Entre novamente.'
+                }
+            )
+            return resposta
+
+        if not _permissao_rota(method, path, perfil):
+            resposta = JSONResponse(
+                status_code=403,
+                content={
+                    'detail':
+                    'Seu perfil não tem permissão para esta operação.'
+                }
+            )
+            return resposta
+
+        resposta = await call_next(request)
+
+        tempo_ms = (
+            perf_counter() - inicio_requisicao
+        ) * 1000
+
+        # Preserva o indicador existente do navegador.
+        resposta.headers['Server-Timing'] = (
+            f'app;dur={tempo_ms:.1f}'
+        )
+
+        # Preserva o registro original de requisicoes lentas.
+        if tempo_ms >= 800:
+            logging.getLogger('uvicorn.error').info(
+                'EXPRESS_SLOW %s %s status=%s duracao_ms=%.0f',
+                method,
+                path,
+                resposta.status_code,
+                tempo_ms,
+            )
+
+        return resposta
+
+    finally:
+        # Limpeza obrigatoria, mesmo em erro ou acesso negado.
+        # O diagnostico nunca deve impedir uma resposta da API.
+        if medicao_token is not None:
+            try:
+                diagnostico_latencia.finalizar(
+                    medicao_token,
+                    resposta.status_code
+                    if resposta is not None else 500,
+                )
+            except Exception:
+                logging.getLogger('uvicorn.error').warning(
+                    'EXPRESS_LATENCY_V84E falha interna '
+                    'na coleta de metricas'
+                )
 
 
 # Middleware CORS externo à autenticação, inclusive para respostas 401 e 403.
@@ -229,6 +361,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allow_headers=['Authorization', 'Content-Type'],
+    expose_headers=['Server-Timing'],
 )
 
 
@@ -355,7 +488,7 @@ def startup_event():
 
 
 @app.on_event("shutdown")
-def shutdown_event():
+def encerrar_push_express():
     push_automatico.parar_recuperador()
 
 
@@ -390,6 +523,66 @@ def login(dados: schemas.LoginRequest, db: Session = Depends(get_db)):
         'expires_in': auth_utils.SESSION_HOURS * 3600,
         'usuario': {'id': usuario.id, 'nome': usuario.nome, 'email': usuario.email, 'perfil': usuario.perfil, 'condominio_id': usuario.condominio_id},
     }
+
+
+# Protecao basica contra cadastros automatizados em massa. Memoria local ao
+# processo: em producao com varios workers, complementar com protecao na borda.
+_CADASTRO_TENTATIVAS = {}
+_CADASTRO_LOCK = Lock()
+
+
+def _limitar_cadastro_publico(request: Request):
+    origem = (request.client.host if request.client else 'desconhecido') or 'desconhecido'
+    agora = monotonic()
+    with _CADASTRO_LOCK:
+        if len(_CADASTRO_TENTATIVAS) > 512:
+            for chave in list(_CADASTRO_TENTATIVAS):
+                tentativas = _CADASTRO_TENTATIVAS[chave]
+                if not tentativas or agora - tentativas[-1] >= 600:
+                    del _CADASTRO_TENTATIVAS[chave]
+        tentativas = _CADASTRO_TENTATIVAS.setdefault(origem, deque())
+        while tentativas and agora - tentativas[0] >= 600:
+            tentativas.popleft()
+        if len(tentativas) >= 20:
+            raise HTTPException(
+                status_code=429,
+                detail='Muitas tentativas de cadastro. Tente novamente em alguns minutos.',
+                headers={'Retry-After': '600'},
+            )
+        tentativas.append(agora)
+
+
+@app.post('/cadastro/solicitante', response_model=schemas.UsuarioResponse, status_code=201)
+def cadastro_publico_solicitante(
+    dados: schemas.CadastroPublicoSolicitante,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Autocadastro exclusivo Solicitante, sem perfil/condominio no payload."""
+    _limitar_cadastro_publico(request)
+
+    nome = dados.nome.strip()
+    email = dados.email.strip().lower()
+    if len(nome) < 2 or len(nome) > 120:
+        raise HTTPException(status_code=422, detail='Informe nome com 2 a 120 caracteres.')
+    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+        raise HTTPException(status_code=422, detail='Informe um e-mail válido.')
+    if db.query(models.Usuario.id).filter(models.Usuario.email == email).first():
+        raise HTTPException(status_code=409, detail='Já existe uma conta com este e-mail.')
+
+    # O perfil e vinculo sao determinados EXCLUSIVAMENTE pelo servidor.
+    novo = models.Usuario(
+        nome=nome, email=email, senha=auth_utils.hash_password(dados.senha),
+        perfil='Solicitante', condominio_id=None,
+    )
+    try:
+        db.add(novo)
+        db.commit()
+        db.refresh(novo)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail='Já existe uma conta com este e-mail.')
+    return novo
 
 
 @app.get('/usuarios/me', response_model=schemas.UsuarioResponse)
@@ -510,6 +703,35 @@ def excluir_usuario(usuario_id: int, request: Request, db: Session = Depends(get
 # =========================================================================
 # CONDOMÍNIOS, UNIDADES E RATEIO POR FRAÇÃO IDEAL
 # =========================================================================
+@app.get("/express/catalogos")
+def listar_catalogos_express(request: Request, db: Session = Depends(get_db)):
+    """Um GET autenticado substitui três consultas de cadastro independentes."""
+    # Mesmo escopo dos cadastros existentes; Checklist e Financeiro não utilizam
+    # esta interface do Express. A borda também verifica a permissão.
+    if request.state.auth_user_role not in ('Controladoria', 'Solicitante'):
+        raise HTTPException(status_code=403, detail='Acesso não permitido.')
+    return {
+        "condominios": db.query(models.Condominio).order_by(models.Condominio.nome.asc()).all(),
+        "fornecedores": db.query(models.Fornecedor).order_by(models.Fornecedor.nome.asc()).all(),
+        "categorias": [
+            formatar_categoria_retorno(cat)
+            for cat in db.query(models.Categoria).order_by(models.Categoria.nome.asc()).all()
+        ],
+    }
+
+
+@app.get("/express/inicializacao")
+def inicializacao_express(request: Request, db: Session = Depends(get_db)):
+    """Uma chamada autenticada prepara o Dashboard e os formularios juntos."""
+    if request.state.auth_user_role not in ('Controladoria', 'Solicitante'):
+        raise HTTPException(status_code=403, detail='Acesso não permitido.')
+    catalogos = listar_catalogos_express(request, db)
+    query = db.query(models.Solicitacao)
+    if request.state.auth_user_role == 'Solicitante':
+        query = query.filter(models.Solicitacao.solicitante_id == request.state.auth_user_id)
+    return {**catalogos, "solicitacoes": query.order_by(models.Solicitacao.id.desc()).all()}
+
+
 @app.get("/condominios", response_model=List[schemas.CondominioResponse])
 def listar_condominios(request: Request, db: Session = Depends(get_db)):
     query = db.query(models.Condominio)
@@ -947,24 +1169,24 @@ def criar_solicitacao(sol: schemas.SolicitacaoCreate, request: Request, db: Sess
         observacao=sol.observacao
     )
     db.add(nova_sol)
-    db.commit()
-    db.refresh(nova_sol)
-
+    db.flush()  # Obtém o ID na mesma transação do histórico.
     acao_txt = (
         f"Solicitação criada e APROVADA AUTOMATICAMENTE pela alçada (R$ {valor_total:.2f})"
         if aprovado_auto
         else "Solicitação criada e enviada para análise da Controladoria"
     )
-    registrar_historico_seguro(db, nova_sol.id, acao_txt, request.state.auth_user_name)
-    # O commit do historico expira os objetos ORM da sessao.
+    db.add(models.HistoricoSolicitacao(
+        solicitacao_id=nova_sol.id, acao=acao_txt,
+        responsavel=request.state.auth_user_name or "Sistema",
+    ))
+    db.commit()
     db.refresh(nova_sol)
-
     return nova_sol
 
 
 @app.put("/solicitacoes/{solicitacao_id}")
 def atualizar_solicitacao(solicitacao_id: int, sol: schemas.SolicitacaoCreate, request: Request, db: Session = Depends(get_db)):
-    db_sol = db.query(models.Solicitacao).filter(models.Solicitacao.id == solicitacao_id).first()
+    db_sol = db.query(models.Solicitacao).filter(models.Solicitacao.id == solicitacao_id).with_for_update().first()
     if not db_sol:
         raise HTTPException(status_code=404, detail="Solicitação não encontrada.")
     if request.state.auth_user_role == 'Solicitante':
@@ -998,23 +1220,19 @@ def atualizar_solicitacao(solicitacao_id: int, sol: schemas.SolicitacaoCreate, r
     else:
         db_sol.status = "Aprovação pendente"
 
+    db.add(models.HistoricoSolicitacao(
+        solicitacao_id=db_sol.id,
+        acao="Solicitação editada/corrigida pelo solicitante",
+        responsavel=request.state.auth_user_name or "Sistema",
+    ))
     db.commit()
-    db.refresh(db_sol)
-
-    registrar_historico_seguro(
-        db,
-        db_sol.id,
-        "Solicitação editada/corrigida pelo solicitante",
-        request.state.auth_user_name
-    )
-    # O commit do historico expira os objetos ORM da sessao.
     db.refresh(db_sol)
     return db_sol
 
 
 @app.put("/solicitacoes/{solicitacao_id}/status")
 def atualizar_status_solicitacao(solicitacao_id: int, dados: schemas.StatusUpdate, request: Request, db: Session = Depends(get_db)):
-    db_sol = db.query(models.Solicitacao).filter(models.Solicitacao.id == solicitacao_id).first()
+    db_sol = db.query(models.Solicitacao).filter(models.Solicitacao.id == solicitacao_id).with_for_update().first()
     if not db_sol:
         raise HTTPException(status_code=404, detail="Solicitação não encontrada.")
 
@@ -1027,17 +1245,15 @@ def atualizar_status_solicitacao(solicitacao_id: int, dados: schemas.StatusUpdat
     if dados.motivo_ajuste is not None:
         db_sol.motivo_ajuste = dados.motivo_ajuste
 
-    db.commit()
-    db.refresh(db_sol)
-
     detalhe = f"Status alterado para '{dados.status}'"
     if dados.valor_aprovado:
         detalhe += f" (Valor Aprovado: R$ {float(dados.valor_aprovado):.2f})"
     if dados.motivo_ajuste:
         detalhe += f" — Motivo: {dados.motivo_ajuste}"
-
-    registrar_historico_seguro(db, db_sol.id, detalhe, request.state.auth_user_name)
-    # O commit do historico expira os objetos ORM da sessao.
+    db.add(models.HistoricoSolicitacao(
+        solicitacao_id=db_sol.id, acao=detalhe, responsavel=request.state.auth_user_name or "Sistema",
+    ))
+    db.commit()
     db.refresh(db_sol)
     return db_sol
 
@@ -1050,7 +1266,7 @@ def iniciar_execucao_solicitacao(
     db: Session = Depends(get_db),
 ):
     # Controladoria tem acesso a todas; Solicitante, apenas às próprias.
-    db_sol = _solicitacao_visivel(db, request.state, solicitacao_id)
+    db_sol = _solicitacao_visivel(db, request.state, solicitacao_id, bloquear=True)
     if db_sol.status != "Aprovada":
         raise HTTPException(
             status_code=409,
@@ -1058,14 +1274,13 @@ def iniciar_execucao_solicitacao(
         )
 
     db_sol.status = "Em execução"
+    # Compra e auditoria persistidas no mesmo commit: evita uma segunda transacao remota.
+    db.add(models.HistoricoSolicitacao(
+        solicitacao_id=db_sol.id,
+        acao="Solicitação enviada para execução",
+        responsavel=request.state.auth_user_name or "Sistema",
+    ))
     db.commit()
-    db.refresh(db_sol)
-
-    registrar_historico_seguro(
-        db, db_sol.id, "Solicitação enviada para execução",
-        request.state.auth_user_name,
-    )
-    # O commit do historico expira os objetos ORM da sessao.
     db.refresh(db_sol)
     return db_sol
 
@@ -1081,7 +1296,8 @@ def finalizar_solicitacao(
     # somente uma solicitação criada por ele. A checagem ocorre no servidor.
     if request.state.auth_user_role not in ('Controladoria', 'Solicitante'):
         raise HTTPException(status_code=403, detail='Perfil sem permissão para finalizar compras.')
-    db_sol = _solicitacao_visivel(db, request.state, solicitacao_id)
+    inicio_operacao = perf_counter()
+    db_sol = _solicitacao_visivel(db, request.state, solicitacao_id, bloquear=True)
     if db_sol.status != "Em execução":
         raise HTTPException(
             status_code=409,
@@ -1094,23 +1310,24 @@ def finalizar_solicitacao(
 
     db_sol.status = "Finalizada"
     db_sol.valor_realizado = valor
+    # Atualizacao e trilha de auditoria atomicas: reduz round trips ao Neon.
+    db.add(models.HistoricoSolicitacao(
+        solicitacao_id=db_sol.id,
+        acao=f"Solicitação finalizada (Valor Realizado: R$ {valor:.2f})",
+        responsavel=request.state.auth_user_name or "Sistema",
+    ))
     db.commit()
     db.refresh(db_sol)
-
-    registrar_historico_seguro(
-        db,
-        db_sol.id,
-        f"Solicitação finalizada (Valor Realizado: R$ {db_sol.valor_realizado:.2f})",
-        request.state.auth_user_name,
+    logging.getLogger("uvicorn.error").info(
+        "Express: finalizar id=%s tempo_backend_ms=%.0f",
+        solicitacao_id, (perf_counter() - inicio_operacao) * 1000,
     )
-    # O commit do historico expira os objetos ORM da sessao.
-    db.refresh(db_sol)
     return db_sol
 
 
 @app.delete("/solicitacoes/{solicitacao_id}")
 def excluir_solicitacao(solicitacao_id: int, request: Request, db: Session = Depends(get_db)):
-    db_sol = db.query(models.Solicitacao).filter(models.Solicitacao.id == solicitacao_id).first()
+    db_sol = db.query(models.Solicitacao).filter(models.Solicitacao.id == solicitacao_id).with_for_update().first()
     if not db_sol:
         raise HTTPException(status_code=404, detail="Solicitação não encontrada.")
 
@@ -1199,6 +1416,23 @@ def vincular_solicitante_legado(solicitacao_id: int, dados: VincularSolicitanteE
     db.commit()
     db.refresh(sol)
     return {'solicitacao_id': sol.id, 'solicitante_id': sol.solicitante_id}
+
+
+@app.get("/express/solicitacoes/{solicitacao_id}/detalhes")
+def detalhes_express(solicitacao_id: int, request: Request, db: Session = Depends(get_db)):
+    """Historico e anexos no mesmo round trip com verificacao de acesso unica."""
+    _solicitacao_visivel(db, request.state, solicitacao_id)
+    historico = (
+        db.query(models.HistoricoSolicitacao)
+        .filter(models.HistoricoSolicitacao.solicitacao_id == solicitacao_id)
+        .order_by(models.HistoricoSolicitacao.id.desc()).all()
+    )
+    anexos = (
+        db.query(models.Anexo)
+        .filter(models.Anexo.solicitacao_id == solicitacao_id)
+        .order_by(models.Anexo.id.desc()).all()
+    )
+    return {"historico": historico, "anexos": anexos}
 
 
 @app.get("/solicitacoes/{solicitacao_id}/historico")
@@ -1381,13 +1615,16 @@ def listar_destinatarios_atrasos(db: Session = Depends(get_db)):
     }
 
 
-def formatar_item_checklist(db: Session, item: models.ChecklistItem):
-    execucoes = (
-        db.query(models.ChecklistExecucao)
-        .filter(models.ChecklistExecucao.item_id == item.id)
-        .order_by(models.ChecklistExecucao.id.desc())
-        .all()
-    )
+def formatar_item_checklist(db: Session, item: models.ChecklistItem, execucoes=None):
+    # Em GET de listagem o historico vem de uma leitura em lote.
+    # Nas mutacoes preservamos a consulta pontual do item.
+    if execucoes is None:
+        execucoes = (
+            db.query(models.ChecklistExecucao)
+            .filter(models.ChecklistExecucao.item_id == item.id)
+            .order_by(models.ChecklistExecucao.id.desc())
+            .all()
+        )
     historico = [
         {
             "id": ex.id,
@@ -1422,7 +1659,22 @@ def listar_checklists(request: Request, db: Session = Depends(get_db)):
             return []
         query = query.filter(models.ChecklistItem.condominio_id == request.state.auth_condominio_id)
     itens = query.order_by(models.ChecklistItem.id.desc()).all()
-    return [formatar_item_checklist(db, item) for item in itens]
+    if not itens:
+        return []
+    # Antigo: uma consulta por item. Novo: somente 2 consultas no total,
+    # mantendo o historico integral e o isolamento aplicado na query.
+    ids = [item.id for item in itens]
+    historico_por_item = {item_id: [] for item_id in ids}
+    for execucao in (
+        db.query(models.ChecklistExecucao)
+        .filter(models.ChecklistExecucao.item_id.in_(ids))
+        .order_by(models.ChecklistExecucao.id.desc()).all()
+    ):
+        historico_por_item[execucao.item_id].append(execucao)
+    return [
+        formatar_item_checklist(db, item, historico_por_item[item.id])
+        for item in itens
+    ]
 
 
 def _condominio_para_atividade(db: Session, dados: schemas.ChecklistItemCreate):
@@ -1891,13 +2143,16 @@ def relatorio_divergencias_checklist(
 
     itens = db.query(models.ChecklistItem).filter(models.ChecklistItem.condominio_id == cond.id).all()
     divergencias = []
-    for item in itens:
-        ultima = (
+    ultimas = {}
+    if itens:
+        for execucao in (
             db.query(models.ChecklistExecucao)
-            .filter(models.ChecklistExecucao.item_id == item.id)
-            .order_by(models.ChecklistExecucao.id.desc())
-            .first()
-        )
+            .filter(models.ChecklistExecucao.item_id.in_([item.id for item in itens]))
+            .order_by(models.ChecklistExecucao.id.desc()).all()
+        ):
+            ultimas.setdefault(execucao.item_id, execucao)
+    for item in itens:
+        ultima = ultimas.get(item.id)
         if ultima and ultima.status_conformidade == "Não Conforme":
             divergencias.append({
                 "item_id": item.id,

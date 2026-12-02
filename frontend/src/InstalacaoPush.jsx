@@ -100,7 +100,7 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
           fetch(`${apiUrl}/push/config`, { headers, signal: controller.signal }),
           fetch(`${apiUrl}/push/dispositivos`, { headers, signal: controller.signal }),
         ])
-        if (!c.ok || !d.ok) throw new Error('O servidor ainda não disponibiliza o cadastro de dispositivos V7.4.')
+        if (!c.ok || !d.ok) throw new Error('Não foi possível consultar o serviço de notificações do Controladoria Haize.')
         const [configuracao, dispositivos] = await Promise.all([c.json(), d.json()])
         setConfig(configuracao)
         setTotal(dispositivos.total)
@@ -144,7 +144,7 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
   async function instalar() {
     setErro('')
     if (ehIOS) {
-      setFeedback('No Safari do iPhone, toque Compartilhar → Adicionar à Tela de Início e abra a Controladoria pelo ícone criado.')
+      setFeedback('No Safari do iPhone, toque Compartilhar → Adicionar à Tela de Início e abra o Controladoria Haize pelo ícone criado.')
       return
     }
     if (!conviteInstalacao) {
@@ -211,7 +211,7 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
         })
         criadaAgora = true
       }
-      setEstadoAtivacao('Salvando o aparelho no servidor de testes…')
+      setEstadoAtivacao('Registrando este aparelho com segurança…')
       const resposta = await fetch(`${apiUrl}/push/dispositivos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -243,7 +243,7 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
     setDiagnosticando(true)
     try {
       if (!instalado() && ehIOS) {
-        throw new Error('Abra a Controladoria pelo ícone da tela inicial do iPhone, não pelo Safari.')
+        throw new Error('Abra o Controladoria Haize pelo ícone da tela inicial do iPhone, não pelo Safari.')
       }
       if (Notification.permission !== 'granted') {
         throw new Error('A permissão de notificações não está concedida neste aparelho. Verifique Ajustes → Notificações.')
@@ -266,7 +266,7 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
         (ehApple ? '(provedor Apple).' : '(provedor do navegador).') +
         ' O sistema solicitou ao aparelho uma notificação LOCAL, sem passar pelo servidor. ' +
         'Abra a Central de Notificações para conferir se ela apareceu. ' +
-        'Se não aparecer no iPhone, verifique Ajustes → Notificações → Controladoria e os modos de Foco.'
+        'Se não aparecer no iPhone, verifique Ajustes → Notificações → Controladoria Haize e os modos de Foco.'
       )
     } catch (e) {
       setErro(e.message || 'Falha no diagnóstico de notificações deste aparelho.')
@@ -334,15 +334,15 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
   }
 
   return (
-    <div className="modal-overlay" style={{ zIndex: 100001 }} onClick={e => { if (e.target === e.currentTarget) onClose() }}>
-      <section className="modal" role="dialog" aria-modal="true" aria-label="Instalação e notificações da Controladoria" style={{ maxWidth: 520, maxHeight: '90vh', overflowY: 'auto' }}>
+    <div className="modal-overlay" style={{ zIndex: 100001 }}>
+      <section className="modal" role="dialog" aria-modal="true" aria-label="Instalação e notificações do Controladoria Haize" style={{ maxWidth: 520, maxHeight: '90vh', overflowY: 'auto' }}>
         <div className="modal-header">
           <h3>Instalação e notificações</h3>
           <button type="button" className="modal-close" aria-label="Fechar" onClick={onClose}>×</button>
         </div>
         <div className="modal-body" style={{ display: 'grid', gap: 18, padding: 22 }}>
           <p style={{ margin: 0, color: '#475569', lineHeight: 1.5 }}>
-            Configure a Controladoria no seu celular. Nenhuma permissão será concedida sem sua autorização.
+            Configure o Controladoria Haize no seu celular. Nenhuma permissão será concedida sem sua autorização.
           </p>
           <div style={{ border: '1px solid #cbd5e1', borderRadius: 12, padding: 14 }}>
             <strong>1. Instale o aplicativo</strong>
@@ -372,7 +372,7 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
               style={{ margin: '9px 0 0', fontSize: 13, lineHeight: 1.5, fontWeight: 600,
                 color: falhaAtivacao ? '#b91c1c' : '#047857' }}>{estadoAtivacao}</p>}
             {config && !config.registro_disponivel && <p style={{ marginBottom: 0, fontSize: 12, color: '#b45309' }}>
-              O cadastro ainda está sendo habilitado no servidor de testes.
+              O servidor ainda não disponibilizou o cadastro Web Push. Nenhum aparelho será registrado até a configuração estar concluída.
             </p>}
           </div>
           <div style={{ border: '1px solid #cbd5e1', borderRadius: 12, padding: 14 }}>
@@ -400,7 +400,7 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
               {testando ? 'Enviando teste...' : 'Enviar notificação de teste'}
             </button>
             <p style={{ margin: '8px 0 0', fontSize: 12, color: '#64748b' }}>
-              Limite: um teste por minuto. O envio de tarefas reais permanece desativado.
+              Limite: um teste por minuto. O envio de avisos reais depende da configuração do servidor e da autorização do aparelho.
             </p>
             <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
               <strong>Diagnóstico deste aparelho (sem envio remoto)</strong>

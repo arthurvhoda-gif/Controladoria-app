@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import './CentralServicos.css'
+import { buscarPainelServicos, buscarVisaoServico, lerPainelServicos, invalidarCacheServicos, limparCacheServicos, escolherServicoMaisAtual } from './cacheServicosExpress'
 
 // V3: apresentação e usabilidade. Mantém os contratos HTTP da Central de Serviços V2.
 const NOVO = { titulo: '', descricao: '', condominio_id: '', executores_ids: [], fiscalizadores_ids: [], prioridade: 'Normal', prazo: '' }
-const NOMES_ACOES = { confirmar: 'Confirmar ciência', iniciar: 'Iniciar minha etapa', concluir: 'Concluir minha etapa', validar: 'Aprovar etapa', devolver: 'Devolver para ajustes' }
+const NOMES_ACOES = { confirmar: 'Confirmar ciência', iniciar: 'Iniciar minha etapa', concluir: 'Concluir minha etapa', concluir_validar: 'Concluir e encerrar serviço', validar: 'Aprovar etapa', devolver: 'Devolver para ajustes' }
 const ACENTOS = { Baixa: 1, Normal: 2, Alta: 3, Urgente: 4 }
 const horarioBR = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' })
 const dataBR = data => {
@@ -58,6 +59,7 @@ function SIcon({ nome, size = 18 }) {
     users: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6M17 14a5 5 0 0 1 4 5v1"/></>,
     clipboard: <><rect x="5" y="4" width="14" height="17" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 11h6M9 15h6"/></>,
     arrow: <><path d="m9 18 6-6-6-6"/></>,
+    chevron: <path d="m6 9 6 6 6-6"/>,
     back: <><path d="m15 18-6-6 6-6"/></>,
     filter: <><path d="M4 7h16M7 12h10M10 17h4"/></>,
     spark: <><path d="m12 3 1.9 6.1L20 11l-6.1 1.9L12 19l-1.9-6.1L4 11l6.1-1.9L12 3Z"/></>,
@@ -79,50 +81,100 @@ function validarArquivos(arquivos) {
 }
 
 function GradeFotos({ fotos, apiUrl, token, servicoId }) {
-  // Dados de outra tarefa/sessao nunca devem aparecer enquanto as fotos carregam.
+  // Downloads protegidos apenas quando a grade entra proxima da area visivel.
+  // Limite de 3 fotos em paralelo para nao bloquear outras funcoes do app.
   const [resultado, setResultado] = useState({ chave: '', links: {} })
+  const [visivel, setVisivel] = useState(false)
+  const alvoRef = useRef(null)
   const ids = fotos.map(f => f.id).join(',')
   const chaveAtual = JSON.stringify([apiUrl, token, servicoId, ids])
   const links = resultado.chave === chaveAtual ? resultado.links : {}
+
   useEffect(() => {
-    if (!servicoId || !ids || !token) return
+    if (!fotos.length || !alvoRef.current) return
+    if (typeof IntersectionObserver === 'undefined') {
+      queueMicrotask(() => setVisivel(true))
+      return
+    }
+    const observer = new IntersectionObserver(entradas => {
+      if (entradas.some(item => item.isIntersecting)) {
+        setVisivel(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '250px' })
+    observer.observe(alvoRef.current)
+    return () => observer.disconnect()
+  }, [ids, fotos.length])
+
+  useEffect(() => {
+    if (!visivel || !servicoId || !ids || !token) return
     const controller = new AbortController()
     const gerados = []
-    Promise.all(fotos.map(async f => {
-      const r = await fetch(`${apiUrl}/servicos/${servicoId}/fotos/${f.id}`, {
-        headers: {Authorization: `Bearer ${token}`}, signal:controller.signal, cache:'no-store',
-      })
-      if (!r.ok) return [f.id, null]
-      const url = URL.createObjectURL(await r.blob())
-      gerados.push(url)
-      return [f.id,url]
-    })).then(pares => {
-      if (!controller.signal.aborted) setResultado({ chave: chaveAtual, links: Object.fromEntries(pares) })
-    }).catch(() => {
-      if (!controller.signal.aborted) setResultado({ chave: chaveAtual, links: {} })
-    })
-    return () => { controller.abort(); gerados.forEach(url => URL.revokeObjectURL(url)) }
-  }, [fotos, ids, chaveAtual, servicoId, apiUrl, token])
+    let indice = 0
+    async function baixarFotos() {
+      while (!controller.signal.aborted && indice < fotos.length) {
+        const f = fotos[indice++]
+        try {
+          const resposta = await fetch(`${apiUrl}/servicos/${servicoId}/fotos/${f.id}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal, cache: 'no-store',
+          })
+          if (!resposta.ok || controller.signal.aborted) continue
+          const url = URL.createObjectURL(await resposta.blob())
+          gerados.push(url)
+          if (controller.signal.aborted) continue
+          setResultado(anterior => ({
+            chave: chaveAtual,
+            links: { ...(anterior.chave === chaveAtual ? anterior.links : {}), [f.id]: url },
+          }))
+        } catch {
+          // Uma fotografia com falha nao impede carregar as demais.
+        }
+      }
+    }
+    void Promise.all(Array.from({ length: Math.min(3, fotos.length) }, () => baixarFotos()))
+    return () => {
+      controller.abort()
+      gerados.forEach(url => URL.revokeObjectURL(url))
+    }
+  }, [visivel, fotos, ids, chaveAtual, servicoId, apiUrl, token])
   if (!fotos.length) return <p className="hs-v5-empty">Nenhuma foto anexada a este serviço.</p>
-  return <div className="hs-v5-photo-grid">{fotos.map(f => <a key={f.id} href={links[f.id] || undefined} target="_blank" rel="noreferrer" className="hs-v5-photo-card" onClick={e => { if (!links[f.id]) e.preventDefault() }} title="Abrir fotografia">
+  return <div className="hs-v5-photo-grid" ref={alvoRef}>{fotos.map(f => <a key={f.id} href={links[f.id] || undefined} target="_blank" rel="noreferrer" className="hs-v5-photo-card" onClick={e => { if (!links[f.id]) e.preventDefault() }} title="Abrir fotografia">
     <span className="hs-v5-photo-thumb">{links[f.id] ? <img src={links[f.id]} loading="lazy" alt={f.legenda || `Foto de ${FOTOS_TIPO[f.etapa] || f.etapa}`}/> : <SIcon nome="camera" size={24}/>}</span>
     <span className="hs-v5-photo-meta"><strong>{FOTOS_TIPO[f.etapa] || f.etapa}</strong><small>{f.autor} · {dataBR(f.criada_em)}</small>{f.legenda && <span>{f.legenda}</span>}</span>
   </a>)}</div>
 }
 
+
+// Cabecalhos acessiveis: cada painel abre apenas quando solicitado.
+function SecaoRecolhivel({ id, titulo, resumo, icone, aberta, onAlternar, children, destaque = false }) {
+  return <section className={`hs-v6-fold ${destaque ? 'hs-v6-fold-main' : ''} ${aberta ? 'is-open' : ''}`}>
+    <h4 className="hs-v6-fold-heading">
+      <button type="button" className="hs-v6-fold-toggle" aria-expanded={aberta} aria-controls={id} onClick={onAlternar}>
+        <span className="hs-v6-fold-icon"><SIcon nome={icone} size={17}/></span>
+        <span className="hs-v6-fold-copy"><strong>{titulo}</strong>{resumo && <small>{resumo}</small>}</span>
+        <span className="hs-v6-fold-chevron"><SIcon nome="chevron" size={18}/></span>
+      </button>
+    </h4>
+    {aberta && <div id={id} className="hs-v6-fold-content">{children}</div>}
+  </section>
+}
+
 function Etiqueta({ status }) { return <span className={`hs-v3-status hs-v3-${classeStatus(status)}`}>{status || 'Indefinido'}</span> }
 function Avatar({ nome }) { return <span className="hs-v3-avatar" aria-hidden="true">{iniciais(nome)}</span> }
 
-export default function CentralServicos({ apiUrl, usuario, condominios = [], linkServicoId = null, onLinkConcluido, onAvisosLidos, onAvisosAlterados }) {
+export default function CentralServicos({ apiUrl, usuario, condominios = [], cacheRef, linkServicoId = null, onLinkConcluido, onAvisosLidos, onAvisosAlterados }) {
   const gestor = usuario?.perfil === 'Controladoria'
   const token = usuario?.token
   const [servicos, setServicos] = useState([])
   const [pessoas, setPessoas] = useState([])
   const [avisos, setAvisos] = useState([])
   const [selecionado, setSelecionado] = useState(null)
+  const [secoesAbertas, setSecoesAbertas] = useState({
+    acao: true, detalhes: false, equipe: false, fotos: false, historico: false,
+  })
   const [historico, setHistorico] = useState([])
   const [fotos, setFotos] = useState([])
-  const [fotosVersao, setFotosVersao] = useState(0)
   const [fotosCriacao, setFotosCriacao] = useState([])
   const [fotosEnvio, setFotosEnvio] = useState([])
   const [etapaFoto, setEtapaFoto] = useState('durante')
@@ -134,7 +186,7 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
   const [pesquisaExec, setPesquisaExec] = useState('')
   const [pesquisaFiscal, setPesquisaFiscal] = useState('')
   const [textoAcao, setTextoAcao] = useState('')
-  const [fotoConclusao, setFotoConclusao] = useState(null)
+  const [fotoConclusaoZelador, setFotoConclusaoZelador] = useState(null)
   const [erroAcao, setErroAcao] = useState('')
   const [filtro, setFiltro] = useState('todos')
   const [ordem, setOrdem] = useState('recentes')
@@ -157,6 +209,9 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
   const ultimaAbertura = useRef(0)
   const gavetaRef = useRef(null)
   const focoAnteriorGaveta = useRef(null)
+  const prefetchTimerRef = useRef(null)
+  const selecionadoIdRef = useRef(null)
+  const revisaoAcaoRef = useRef(0)
 
   const requisitar = useCallback(async (caminho, opcoes = {}) => {
     const resposta = await fetch(`${apiUrl}${caminho}`, {
@@ -174,42 +229,43 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
   const atualizar = useCallback(async (silencioso = false) => {
     if (!token) return
     const chave = ++ultimaRequisicao.current
-    if (!silencioso) setCarregando(true)
+    if (!silencioso && !lerPainelServicos(cacheRef.current, token)) setCarregando(true)
     try {
-      const rotas = [requisitar('/servicos'), requisitar('/servicos/notificacoes')]
-      if (gestor) rotas.push(requisitar('/servicos/responsaveis'))
-      const [lista, notificacoes, responsaveis] = await Promise.all(rotas)
+      // Uma unica requisicao autenticada para lista, avisos e responsaveis.
+      const dados = await buscarPainelServicos(cacheRef.current, apiUrl, token, { forcar: true })
       if (chave !== ultimaRequisicao.current) return
-      setServicos(Array.isArray(lista) ? lista : [])
-      setAvisos(Array.isArray(notificacoes) ? notificacoes : [])
-      if (gestor) setPessoas(Array.isArray(responsaveis) ? responsaveis : [])
-      setSelecionado(anterior => {
-        if (!anterior) return null
-        const novo = lista.find(s => s.id === anterior.id) || null
-        return JSON.stringify(novo) === JSON.stringify(anterior) ? anterior : novo
-      })
+      setServicos(dados.servicos)
+      setAvisos(dados.notificacoes)
+      if (gestor) setPessoas(dados.responsaveis)
+      // O painel pode chegar atrasado; preservar a etapa mais recente, inclusive os botoes de acao.
+      // A ausencia do servico continua revogando o detalhe por seguranca.
+      setSelecionado(anterior => anterior
+        ? escolherServicoMaisAtual(anterior, dados.servicos.find(s => s.id === anterior.id) || null)
+        : null)
       setErro('')
     } catch {
       if (chave === ultimaRequisicao.current) {
-        // Nao conservar em tela detalhes ou avisos potencialmente revogados.
-        // Isso se aplica tambem ao refresh silencioso.
+        // Nao manter dados de acesso revogado ou sessoes antigas no navegador.
+        limparCacheServicos(cacheRef.current)
         setServicos([])
         setAvisos([])
         setPessoas([])
         setSelecionado(null)
+        selecionadoIdRef.current = null
         setHistorico([])
         setFotos([])
         setErro('Não foi possível confirmar suas permissões e atualizar os serviços. Tente novamente.')
       }
+    } finally {
+      if (chave === ultimaRequisicao.current) setCarregando(false)
     }
-    finally { if (!silencioso && chave === ultimaRequisicao.current) setCarregando(false) }
-  }, [token, gestor, requisitar])
+  }, [token, gestor, apiUrl, cacheRef])
 
   const atualizarNoEfeito = useEffectEvent((silencioso = false) => {
     if (!silencioso || (!salvando && !enviandoFotos && !carregando)) return atualizar(silencioso)
   })
   useEffect(() => {
-    // O componente eh remontado por token na App: inicia com listas vazias.
+    // Ao voltar para a aba, o cache da sessao mostra a lista imediatamente.
     // Nao limpamos dados sincronamente em useEffect para evitar render em cascata.
     let ativo = true
     let emCurso = false
@@ -220,21 +276,45 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
     }
     const aoRetornar = () => sincronizar()
     queueMicrotask(() => sincronizar(false))
-    const timer = setInterval(aoRetornar, 5000)
+    const timer = setInterval(aoRetornar, 20000)
     window.addEventListener('focus', aoRetornar)
+    window.addEventListener('haize-servicos-sincronizar-v1', aoRetornar)
     document.addEventListener('visibilitychange', aoRetornar)
     const ref = ultimaRequisicao
-    return () => { ativo = false; ref.current++; clearInterval(timer); window.removeEventListener('focus', aoRetornar); document.removeEventListener('visibilitychange', aoRetornar) }
+    return () => { ativo = false; ref.current++; clearInterval(timer); window.removeEventListener('focus', aoRetornar); window.removeEventListener('haize-servicos-sincronizar-v1', aoRetornar); document.removeEventListener('visibilitychange', aoRetornar) }
   }, [atualizar])
 
   // Abertura direta após login: sempre consulta o endpoint protegido de detalhes.
-  const abrirServicoDoEfeito = useEffectEvent(detalhes => abrirServico(detalhes))
+  function iniciarSecoes() {
+    setSecoesAbertas({ acao: true, detalhes: false, equipe: false, fotos: false, historico: false })
+  }
+
+  async function abrirServico(s) {
+    setErroAcao('')
+    selecionadoIdRef.current = s.id
+    iniciarSecoes()
+    setSelecionado(s); setHistorico([]); setFotos([]); setFotosEnvio([]); setEtapaFoto('durante'); setLegendaFoto(''); setErroFoto(''); setFotoConclusaoZelador(null); setTextoAcao(''); setErro(''); setMensagem('')
+    const pendentes = avisos.filter(a => a.servico_id === s.id && !a.lida)
+    if (pendentes.length) {
+      // A leitura é por usuário; o backend nunca altera avisos de terceiros.
+      const resultados = await Promise.allSettled(pendentes.map(a => requisitar(`/servicos/notificacoes/${a.id}/ler`, { method: 'POST' })))
+      const lidos = new Set(pendentes.filter((_, i) => resultados[i].status === 'fulfilled').map(a => a.id))
+      setAvisos(anterior => anterior.map(a => lidos.has(a.id) ? { ...a, lida: true } : a))
+      if (lidos.size) { onAvisosLidos?.([...lidos]); onAvisosAlterados?.(); await atualizar(true) }
+    }
+  }
+
+  const abrirServicoDoEfeito = useEffectEvent(visao => {
+    abrirServico(visao.servico)
+    setHistorico(visao.historico)
+    setFotos(visao.fotos)
+  })
   useEffect(() => {
     if (!linkServicoId || !token || carregando) return
     const controller = new AbortController()
     const abrirLink = async () => {
       try {
-        const resposta = await fetch(`${apiUrl}/servicos/${linkServicoId}`, {
+        const resposta = await fetch(`${apiUrl}/servicos/${linkServicoId}/visao`, {
           headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, cache: 'no-store',
         })
         if (controller.signal.aborted) return
@@ -250,12 +330,13 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
           setErroLink('O servidor está temporariamente indisponível. Tente abrir o link novamente.')
           return
         }
-        const detalhes = await resposta.json()
+        const visao = await resposta.json()
         if (controller.signal.aborted) return
+        if (!visao?.servico || !Array.isArray(visao.historico) || !Array.isArray(visao.fotos)) throw new Error('Resposta inválida')
         setFalhaLink(false)
         setErroLink('')
         focoAnteriorGaveta.current = document.activeElement
-        abrirServicoDoEfeito(detalhes)
+        abrirServicoDoEfeito(visao)
         onLinkConcluido?.(linkServicoId)
       } catch {
         if (!controller.signal.aborted) {
@@ -269,29 +350,11 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
   }, [linkServicoId, token, carregando, apiUrl, onLinkConcluido, tentativaLink])
 
   useEffect(() => {
-    if (!selecionado) return
-    let ativo = true
-    requisitar(`/servicos/${selecionado.id}/historico`)
-      .then(dados => { if (ativo) setHistorico(dados) })
-      .catch(e => { if (ativo) setErro(e.message) })
-    return () => { ativo = false }
-  }, [selecionado, requisitar])
-
-  useEffect(() => {
-    if (!selecionado?.id) return
-    let ativo = true
-    requisitar(`/servicos/${selecionado.id}/fotos`)
-      .then(lista => { if (ativo) setFotos(Array.isArray(lista) ? lista : []) })
-      .catch(e => { if (ativo) setErroFoto(e.message || 'Não foi possível carregar as fotos.') })
-    return () => { ativo = false }
-  }, [selecionado, fotosVersao, requisitar])
-
-  const fecharModalDoEfeito = useEffectEvent(() => fecharModal())
-  useEffect(() => {
     if (!novoAberto) return
     const anterior = document.activeElement
     const tecla = e => {
-      if (e.key === 'Escape' && !salvando) fecharModalDoEfeito()
+      // Escape nao descarta um formulario parcialmente preenchido.
+      if (e.key === 'Escape') { e.preventDefault(); return }
       if (e.key !== 'Tab' || !modalRef.current) return
       const focaveis = [...modalRef.current.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')]
       if (!focaveis.length) return
@@ -313,7 +376,7 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
     const overflowAnterior = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const fechar = e => {
-      if (e.key === 'Escape') { e.preventDefault(); setSelecionado(null); setHistorico([]); setFotos([]); return }
+      if (e.key === 'Escape') { e.preventDefault(); return }
       if (e.key !== 'Tab' || !gavetaRef.current) return
       const elementos = [...gavetaRef.current.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href]')]
       if (!elementos.length) return
@@ -330,23 +393,47 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
     }
   }, [selecionado])
 
-  function fecharDetalhe() { setSelecionado(null); setHistorico([]); setFotos([]) }
+  function alternarSecao(chave) {
+    setSecoesAbertas(anteriores => ({ ...anteriores, [chave]: !anteriores[chave] }))
+  }
+  function fecharDetalhe() {
+    ultimaAbertura.current += 1
+    selecionadoIdRef.current = null
+    setSelecionado(null)
+    setHistorico([])
+    setFotos([])
+    setFotoConclusaoZelador(null)
+  }
+  function anteciparDetalhe(id) {
+    clearTimeout(prefetchTimerRef.current)
+    prefetchTimerRef.current = setTimeout(() => {
+      buscarVisaoServico(cacheRef.current, apiUrl, token, id).catch(() => {})
+    }, 160)
+  }
+  function cancelarAntecipacao() {
+    clearTimeout(prefetchTimerRef.current)
+  }
+  useEffect(() => () => clearTimeout(prefetchTimerRef.current), [])
+
   async function mostrarDetalhe(item) {
     if (!item?.id || abrindoServicoId !== null) return
-    // A lista pode ter sido obtida ANTES de uma revogacao de acesso.
-    // Consultar o detalhe protegido no servidor ANTES de renderizar a gaveta.
+    // Mostra apenas dados cuja permissao foi verificada na API.
+    // O prefetch em voo eh compartilhado com o clique.
     const tentativa = ++ultimaAbertura.current
     focoAnteriorGaveta.current = document.activeElement
     setAbrindoServicoId(item.id)
     try {
-      const atual = await requisitar(`/servicos/${item.id}`)
+      const visao = await buscarVisaoServico(cacheRef.current, apiUrl, token, item.id)
       if (tentativa !== ultimaAbertura.current) return
-      abrirServico(atual)
+      abrirServico(visao.servico)
+      setHistorico(visao.historico)
+      setFotos(visao.fotos)
     } catch {
       if (tentativa !== ultimaAbertura.current) return
       setErro('Não foi possível abrir esta tarefa. Ela pode ter sido alterada ou seu acesso revogado.')
-      // Atualiza a lista para remover tarefas que nao sao mais visiveis.
-      await atualizar(true)
+      // Se a permissao mudou, remova o cache e confira novamente o acesso.
+      invalidarCacheServicos(cacheRef.current)
+      atualizar(true)
     } finally {
       if (tentativa === ultimaAbertura.current) setAbrindoServicoId(null)
     }
@@ -380,7 +467,7 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
   const revisao = servicos.filter(s => ['Aguardando fiscalização', 'Aguardando validação'].includes(s.status)).length
   const naoLidas = avisos.filter(a => !a.lida)
   const acoes = selecionado?.acoes_disponiveis || []
-  const exigeFoto = acoes.includes('concluir') && selecionado?.foto_conclusao_obrigatoria === true
+  const fotoObrigatoriaZelador = usuario?.perfil === 'Checklist' && acoes.includes('concluir')
   const concluidos = selecionado?.executores?.filter(p => p.status === 'Finalizado').length || 0
   const totalExec = selecionado?.executores?.length || 0
 
@@ -392,18 +479,6 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
     if (erroForm) setErroForm('')
   }
 
-  async function abrirServico(s) {
-    setFotoConclusao(null); setErroAcao('')
-    setSelecionado(s); setHistorico([]); setFotos([]); setFotosEnvio([]); setEtapaFoto('durante'); setLegendaFoto(''); setErroFoto(''); setTextoAcao(''); setErro(''); setMensagem('')
-    const pendentes = avisos.filter(a => a.servico_id === s.id && !a.lida)
-    if (pendentes.length) {
-      // A leitura é por usuário; o backend nunca altera avisos de terceiros.
-      const resultados = await Promise.allSettled(pendentes.map(a => requisitar(`/servicos/notificacoes/${a.id}/ler`, { method: 'POST' })))
-      const lidos = new Set(pendentes.filter((_, i) => resultados[i].status === 'fulfilled').map(a => a.id))
-      setAvisos(anterior => anterior.map(a => lidos.has(a.id) ? { ...a, lida: true } : a))
-      if (lidos.size) { onAvisosLidos?.([...lidos]); onAvisosAlterados?.(); await atualizar(true) }
-    }
-  }
 
   async function enviarImagem(id, arquivo, etapa, legenda = '') {
     const corpo = new FormData()
@@ -421,20 +496,43 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
     return resposta.json()
   }
 
+  // Atualiza documentos e histórico em segundo plano, sempre com o acesso
+  // confirmado no servidor e sem misturar dados de outra tarefa.
+  async function atualizarFichaEmSegundoPlano(id) {
+    const revisaoNaConsulta = revisaoAcaoRef.current
+    try {
+      const visao = await buscarVisaoServico(cacheRef.current, apiUrl, token, id, { forcar: true })
+      // Uma resposta iniciada antes da acao nao pode apagar a etapa confirmada.
+      if (selecionadoIdRef.current !== id || revisaoNaConsulta !== revisaoAcaoRef.current) return
+      setSelecionado(anterior => anterior?.id === id
+        ? escolherServicoMaisAtual(anterior, visao.servico) : anterior)
+      setHistorico(visao.historico)
+      setFotos(visao.fotos)
+    } catch {
+      if (selecionadoIdRef.current === id && revisaoNaConsulta === revisaoAcaoRef.current) {
+        setErroFoto('Não foi possível atualizar os documentos desta tarefa. Use Atualizar para tentar novamente.')
+      }
+    }
+  }
+
   async function adicionarFotos() {
     if (!selecionado || !fotosEnvio.length || enviandoFotos) return
+    const id = selecionado.id
     setEnviandoFotos(true); setErroFoto('')
     let quantidade = 0
     try {
-      for (const arquivo of fotosEnvio) { await enviarImagem(selecionado.id, arquivo, etapaFoto, legendaFoto.trim()); quantidade++ }
+      for (const arquivo of fotosEnvio) {
+        await enviarImagem(id, arquivo, etapaFoto, legendaFoto.trim())
+        quantidade++
+      }
       setFotosEnvio([]); setLegendaFoto('')
       setMensagem(`${quantidade} foto(s) adicionada(s) ao histórico do serviço.`)
-    } catch(e) { setErroFoto(`${quantidade} foto(s) enviadas. ${e.message}`) }
-    finally {
+    } catch(e) {
+      setErroFoto(`${quantidade} foto(s) enviadas. ${e.message}`)
+    } finally {
       setEnviandoFotos(false)
-      setFotosVersao(v => v + 1)
-      requisitar(`/servicos/${selecionado.id}/historico`).then(setHistorico).catch(() => {})
-      await atualizar(true)
+      invalidarCacheServicos(cacheRef.current)
+      void atualizarFichaEmSegundoPlano(id)
     }
   }
 
@@ -446,11 +544,24 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
     if (!form.prazo) { setErroForm('Informe o prazo do serviço.'); return }
     if (form.prazo < diaHoje()) { setErroForm('O prazo não pode estar no passado.'); return }
     setSalvando(true); setErroForm(''); setErro('')
+    let criado = null
     try {
       const dados = { ...form, titulo: form.titulo.trim(), descricao: form.descricao.trim(), condominio_id: Number(form.condominio_id) }
-      const criado = await requisitar('/servicos', { method: 'POST', body: JSON.stringify(dados) })
+      criado = await requisitar('/servicos', { method: 'POST', body: JSON.stringify(dados) })
+      // A API confirmou o commit: a nova tarefa aparece imediatamente.
+      ultimaRequisicao.current++
+      invalidarCacheServicos(cacheRef.current)
+      setServicos(prev => [criado, ...prev.filter(s => s.id !== criado.id)])
       setNovoAberto(false)
       setMensagem('Serviço criado! Os participantes receberam avisos internos na Controladoria.')
+      selecionadoIdRef.current = criado.id
+      iniciarSecoes()
+      setSelecionado(criado)
+      setHistorico([]); setFotos([])
+      setFotosEnvio([])
+      setEtapaFoto('durante'); setTextoAcao('')
+      onAvisosAlterados?.()
+
       let enviadas = 0
       let falhaFoto = ''
       for (const arquivo of fotosCriacao) {
@@ -460,41 +571,68 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
       setFotosCriacao([])
       if (falhaFoto) setErro(`Serviço #${criado.id} foi criado, mas somente ${enviadas} foto(s) enviadas. ${falhaFoto}`)
       else if (enviadas) setMensagem(`Serviço criado com ${enviadas} foto(s) anexadas. Avisos internos enviados.`)
-      await atualizar(true)
-      // Criação altera pendências da Controladoria; sino global atualiza sem F5.
-      onAvisosAlterados?.()
-      setSelecionado(criado); setFotos([])
-      setHistorico(await requisitar(`/servicos/${criado.id}/historico`))
-    } catch (e) { setErroForm(e.message || 'Não foi possível criar o serviço.') }
-    finally { setSalvando(false) }
+      // Não bloquear o usuário aguardando uma listagem completa nem histórico.
+      void atualizarFichaEmSegundoPlano(criado.id)
+      void atualizar(true)
+    } catch (e) {
+      if (!criado) setErroForm(e.message || 'Não foi possível criar o serviço.')
+    } finally { setSalvando(false) }
   }
 
   async function executar(acao) {
     if (!selecionado || salvando || enviandoFotos) return
-    if ((acao === 'devolver' || (acao === 'concluir' && !exigeFoto)) && textoAcao.trim().length < 10) {
+    const envioZelador = acao === 'concluir' && usuario?.perfil === 'Checklist'
+    if (envioZelador && !fotoConclusaoZelador && !selecionado.foto_conclusao_ok) {
+      setErroAcao('Para concluir sua etapa, tire ou selecione uma foto do serviço realizado. O texto é opcional.')
+      return
+    }
+    if ((['concluir_validar', 'devolver'].includes(acao) ||
+      (acao === 'concluir' && !envioZelador)) && textoAcao.trim().length < 10) {
       setErroAcao('Descreva o resultado ou motivo com pelo menos 10 caracteres.'); return
     }
     setSalvando(true); setErro(''); setErroAcao(''); setMensagem('')
     try {
       const id = selecionado.id
-      if (acao === 'concluir' && exigeFoto) {
+      if (envioZelador) {
         const atual = await requisitar(`/servicos/${id}`)
-        if (!atual.acoes_disponiveis?.includes('concluir')) throw new Error('A etapa mudou. Confira a situação atual.')
-        if (!atual.foto_conclusao_ok) {
-          if (!fotoConclusao) throw new Error('Selecione uma foto da execução para concluir.')
-          await enviarImagem(id, fotoConclusao, 'depois')
-          setFotoConclusao(null); setFotosVersao(v => v + 1)
+        if (!atual.acoes_disponiveis?.includes('concluir')) {
+          throw new Error('A etapa mudou. Confira a situação atual.')
         }
+        if (!atual.foto_conclusao_ok) {
+          if (!fotoConclusaoZelador) {
+            throw new Error('Selecione a foto obrigatória.')
+          }
+          await enviarImagem(id, fotoConclusaoZelador, 'depois')
+        }
+        setFotoConclusaoZelador(null)
       }
       const atualizado = await requisitar(`/servicos/${id}/acoes`, { method: 'POST', body: JSON.stringify({ acao, observacao: textoAcao.trim() }) })
-      setSelecionado(atualizado); setTextoAcao(''); setFotoConclusao(null)
-      setMensagem('Atualização registrada no histórico do serviço.')
-      await atualizar(true)
-      // Ação pode concluir/desatrasar tarefa ou gerar novo aviso de fiscalização.
-      onAvisosAlterados?.()
-      setHistorico(await requisitar(`/servicos/${id}/historico`))
-    } catch (e) { setErroAcao(e.message || 'Não foi possível registrar a ação.'); await atualizar(true) }
-    finally { setSalvando(false) }
+      // Invalida consultas de ficha iniciadas antes da confirmacao do banco.
+      revisaoAcaoRef.current += 1
+      // Só muda o status depois da confirmação do banco.
+      ultimaRequisicao.current++
+      invalidarCacheServicos(cacheRef.current)
+      setServicos(prev => prev.map(s => s.id === id ? atualizado : s))
+      if (selecionadoIdRef.current === id) setSelecionado(atualizado)
+      // O backend ja resolveu os avisos anteriores desta tarefa na mesma
+      // transacao da acao. Nao esperar a proxima consulta do painel.
+      setTextoAcao('')
+      setMensagem(envioZelador
+        ? 'Etapa concluída com foto anexada. Observação e histórico preservados.'
+        : acao === 'concluir_validar'
+        ? 'Execução concluída e serviço validado pela Controladoria. Os dois registros foram salvos no histórico.'
+        : acao === 'validar' && atualizado.status === 'Concluído'
+          ? 'Fiscalização e validação concluídas. Serviço encerrado e histórico atualizado.'
+          : 'Atualização registrada no histórico do serviço.')
+      // Novas tarefas/avisos podem chegar na próxima consulta, sem travar botões.
+      onAvisosAlterados?.(atualizado)
+      void atualizarFichaEmSegundoPlano(id)
+      void atualizar(true)
+    } catch (e) {
+      setErroAcao(e.message || 'Não foi possível registrar a ação.')
+      if (selecionado?.id) void atualizarFichaEmSegundoPlano(selecionado.id)
+      void atualizar(true)
+    } finally { setSalvando(false) }
   }
 
   return <section className="haize-servicos hs-v3 hs-v4" aria-label="Central de Serviços">
@@ -537,7 +675,7 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
           const listaExec = item.executores || []
           const nomesEquipe = listaExec.length ? listaExec.slice(0, 2).map(x => x.nome).join(', ') : item.responsavel || 'A definir'
           const extra = listaExec.length > 2 ? ` +${listaExec.length - 2}` : ''
-          return <div role="listitem" key={item.id}><button type="button" className="hs-v4-taskrow" onClick={() => mostrarDetalhe(item)} aria-label={`Abrir serviço ${item.id}: ${item.titulo}`}>
+          return <div role="listitem" key={item.id}><button type="button" className="hs-v4-taskrow" onMouseEnter={() => anteciparDetalhe(item.id)} onMouseLeave={cancelarAntecipacao} onFocus={() => anteciparDetalhe(item.id)} onBlur={cancelarAntecipacao} onClick={() => mostrarDetalhe(item)} aria-label={`Abrir serviço ${item.id}: ${item.titulo}`}>
             <span className="hs-v4-task-main"><span className="hs-v4-task-code"># {String(item.id).padStart(4, '0')} <span className={`hs-v3-tag hs-v3-priority-${normaliza(item.prioridade)}`}>{item.prioridade}</span></span><strong>{item.titulo}</strong><small className="hs-v4-inline-condo">{item.condominio}</small></span>
             <span className="hs-v4-task-condo">{item.condominio}</span>
             <span className="hs-v4-task-people"><SIcon nome="users" size={16}/><span>{nomesEquipe}{extra}<small>{item.fiscalizadores?.length ? `${item.fiscalizadores.length} fiscalização(ões)` : 'Sem fiscalização adicional'}</small></span></span>
@@ -551,21 +689,88 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
     </section>
 
     {selecionado && <div className="hs-v4-drawer-layer">
-      <button type="button" className="hs-v4-drawer-backdrop" onClick={fecharDetalhe} aria-label="Fechar detalhes do serviço" tabIndex={-1}/>
+      <div className="hs-v4-drawer-backdrop" aria-hidden="true"/>
       <aside className="hs-v4-drawer" role="dialog" aria-modal="true" aria-labelledby="hs-v4-drawer-title" ref={gavetaRef}>
         <div className="hs-v4-drawer-bar"><div><span className="hs-v4-drawer-eyebrow">DETALHES DA SOLICITAÇÃO</span><strong id="hs-v4-drawer-title">Serviço #{selecionado.id}</strong></div><button type="button" className="hs-v4-drawer-close" onClick={fecharDetalhe} data-fechar-detalhe aria-label="Fechar detalhes"><SIcon nome="close" size={19}/></button></div>
-        <div className="hs-v3-detail-inner hs-v4-drawer-scroll">
-          <div className="hs-v3-detail-top"><span className="hs-v3-task-id">SOLICITAÇÃO #{String(selecionado.id).padStart(4, '0')}</span><Etiqueta status={selecionado.status}/></div>
-          <h3 className="hs-v3-detail-title">{selecionado.titulo}</h3><p className="hs-v3-detail-desc">{selecionado.descricao}</p>
+        <div className="hs-v3-detail-inner hs-v4-drawer-scroll hs-v6-drawer-scroll">
+          <div className="hs-v6-task-summary">
+            <div className="hs-v6-task-meta"><span className="hs-v3-task-id">SERVIÇO #{String(selecionado.id).padStart(4, '0')}</span><Etiqueta status={selecionado.status}/></div>
+            <h3 className="hs-v3-detail-title">{selecionado.titulo}</h3>
+            <div className="hs-v6-task-stats">
+              <span><SIcon nome="layers" size={15}/>{selecionado.condominio}</span>
+              <span className={selecionado.atrasado ? 'hs-v3-red' : ''}><SIcon nome="calendar" size={15}/>{dataBR(selecionado.prazo)}</span>
+            </div>
+          </div>
+          <div className="hs-v6-fold-list">
+            <SecaoRecolhivel id={`hs-v6-${selecionado.id}-acao`} icone="checkCircle" titulo="Próxima ação"
+              resumo={acoes.length ? 'O que você precisa fazer agora' : 'Nenhuma ação pendente para seu perfil'}
+              aberta={secoesAbertas.acao} onAlternar={() => alternarSecao('acao')} destaque>
+              {acoes.length ? <section className="hs-v3-action">
+                <div className="hs-v3-action-title"><SIcon nome="checkCircle" size={18}/><strong>Sua próxima ação</strong></div>
+                <p>As atualizações são vinculadas ao seu usuário e ficam no histórico.</p>
+                {fotoObrigatoriaZelador && <div className="hs-v8-evidencia-conclusao">
+                  <strong><SIcon nome="camera" size={18}/> Foto de conclusão obrigatória</strong>
+                  <p>Tire uma foto do serviço realizado ou escolha uma imagem. Ela será enviada como evidência da sua etapa.</p>
+                  {selecionado.foto_conclusao_ok && !fotoConclusaoZelador
+                    ? <p className="hs-v8-evidencia-ok" role="status">✓ Foto de conclusão desta etapa já registrada. Você pode finalizar.</p>
+                    : <label htmlFor="hs-v8-foto-conclusao" className="hs-v5-upload-label">
+                        <SIcon nome="camera" size={18}/>{fotoConclusaoZelador ? 'Trocar foto selecionada' : 'Tirar ou escolher foto'}
+                      </label>}
+                  <input id="hs-v8-foto-conclusao" type="file" accept="image/jpeg,image/png,image/webp"
+                    aria-label="Foto obrigatória de conclusão do serviço" disabled={salvando || enviandoFotos}
+                    onChange={e => {
+                      try {
+                        const escolhidas = validarArquivos(e.target.files)
+                        setFotoConclusaoZelador(escolhidas[0] || null)
+                        setErro('')
+                      } catch (erroArquivo) { setErro(erroArquivo.message) }
+                      e.target.value = ''
+                    }}/>
+                  {fotoConclusaoZelador && <div className="hs-v5-photo-selection"><span>
+                    {fotoConclusaoZelador.name}
+                    <button type="button" disabled={salvando} aria-label="Remover foto selecionada"
+                      onClick={() => setFotoConclusaoZelador(null)}>×</button>
+                  </span></div>}
+                  <small>JPG, PNG ou WebP · máximo de 4 MB. O texto abaixo é opcional.</small>
+                </div>}
+                <label htmlFor="hs-v3-observacao">{fotoObrigatoriaZelador ? 'Observação ou resultado (opcional)' : 'Observação ou resultado'}</label>
+                <textarea id="hs-v3-observacao" rows={3} maxLength={3000} value={textoAcao}
+                  onChange={e => setTextoAcao(e.target.value)}
+                  placeholder={fotoObrigatoriaZelador ? 'Se quiser, descreva o serviço realizado...' : 'Descreva o andamento, os resultados ou o motivo da devolução...'}/>
+                {erroAcao && <p className="hs-v5-upload-error" role="alert">{erroAcao}</p>}
+                <div className="hs-v3-action-buttons">{acoes.map(acao => <button key={acao} type="button"
+                  className={`hs-v3-button ${acao === 'devolver' ? 'hs-v3-button-warn' : 'hs-v3-button-primary'}`}
+                  onClick={() => executar(acao)} disabled={salvando || enviandoFotos}>
+                  {salvando ? 'Salvando...' : acao === 'concluir' && fotoObrigatoriaZelador && fotoConclusaoZelador
+                    ? 'Enviar foto e concluir minha etapa'
+                    : acao === 'validar'
+                      ? selecionado.fiscalizacao_final_controladoria ? 'Fiscalizar e encerrar serviço'
+                        : selecionado.status === 'Aguardando validação' ? 'Encerrar serviço' : 'Aprovar fiscalização'
+                      : NOMES_ACOES[acao] || acao}
+                </button>)}</div>
+                {acoes.some(acao => ['concluir_validar', 'devolver'].includes(acao) ||
+                  (acao === 'concluir' && !fotoObrigatoriaZelador)) &&
+                  <small>Ao concluir ou devolver, informe pelo menos 10 caracteres.</small>}
+              </section> : <p className="hs-v6-empty-action">Nenhuma ação pendente neste momento. Você pode consultar os detalhes e o histórico do serviço.</p>}
+            </SecaoRecolhivel>
+            <SecaoRecolhivel id={`hs-v6-${selecionado.id}-detalhes`} icone="info" titulo="Detalhes do serviço"
+              resumo="Descrição, prioridade e informações gerais"
+              aberta={secoesAbertas.detalhes} onAlternar={() => alternarSecao('detalhes')}>
+              <p className="hs-v3-detail-desc">{selecionado.descricao}</p>
           <div className="hs-v3-detail-info"><div><span>Condomínio</span><strong>{selecionado.condominio}</strong></div><div><span>Prioridade</span><strong><span className={`hs-v3-tag hs-v3-priority-${normaliza(selecionado.prioridade)}`}>{selecionado.prioridade}</span></strong></div><div><span>Prazo</span><strong className={selecionado.atrasado ? 'hs-v3-red' : ''}>{dataBR(selecionado.prazo)}</strong></div><div><span>Criado por</span><strong>{selecionado.criador}</strong></div></div>
-          <div className="hs-v3-section-head"><h4><SIcon nome="users" size={17}/>Equipe e responsabilidades</h4><span>{totalExec} executor(es)</span></div>
+            </SecaoRecolhivel>
+            <SecaoRecolhivel id={`hs-v6-${selecionado.id}-equipe`} icone="users" titulo="Equipe e responsáveis"
+              resumo={`${concluidos} de ${totalExec} executor(es) concluídos`}
+              aberta={secoesAbertas.equipe} onAlternar={() => alternarSecao('equipe')}>
           {totalExec > 0 && <div className="hs-v3-execution-progress"><div className="hs-v3-progress-head"><span>Execução concluída</span><strong>{concluidos} de {totalExec}</strong></div><div className="hs-v3-progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={totalExec} aria-valuenow={concluidos} aria-label="Etapas dos executores concluídas"><span style={{ width: `${100 * concluidos / totalExec}%` }}/></div></div>}
           <div className="hs-v3-team"><h5>Quem executa</h5>{(selecionado.executores || []).map(p => <div className="hs-v3-person" key={`e-${p.usuario_id}`}><Avatar nome={p.nome}/><span className="hs-v3-person-name">{p.nome}<small>Executor</small></span><Etiqueta status={p.status}/></div>)}<h5>Quem fiscaliza</h5>{selecionado.fiscalizadores?.length ? selecionado.fiscalizadores.map(p => <div className="hs-v3-person" key={`f-${p.usuario_id}`}><Avatar nome={p.nome}/><span className="hs-v3-person-name">{p.nome}<small>Fiscalizador</small></span><Etiqueta status={p.status}/></div>) : <p className="hs-v3-no-inspector">Sem fiscalizador designado. A validação final será realizada pela Controladoria.</p>}</div>
-          {!!acoes.length && <section className="hs-v3-action"><div className="hs-v3-action-title"><SIcon nome="checkCircle" size={18}/><strong>Sua próxima ação</strong></div><p>As atualizações são vinculadas ao seu usuário e ficam no histórico.</p><label htmlFor="hs-v3-observacao">{exigeFoto ? 'Observação (opcional)' : 'Observação ou resultado'}</label><textarea id="hs-v3-observacao" rows={3} maxLength={3000} value={textoAcao} onChange={e => setTextoAcao(e.target.value)} placeholder="Descreva o andamento, os resultados ou o motivo da devolução..."/>{exigeFoto && <div className="hs-v5-photo-upload"><label htmlFor="hs-v80-foto-conclusao">Foto da execução (obrigatória)</label>{selecionado.foto_conclusao_ok ? <p>Foto desta etapa já registrada. Você pode concluir.</p> : <><input id="hs-v80-foto-conclusao" type="file" accept="image/jpeg,image/png,image/webp" disabled={salvando || enviandoFotos} onChange={e => { try { setFotoConclusao(validarArquivos(e.target.files)[0] || null); setErroAcao('') } catch (err) { setFotoConclusao(null); setErroAcao(err.message); e.target.value = '' } }}/>{fotoConclusao && <small>{fotoConclusao.name}</small>}<small>JPG, PNG ou WebP, até 4 MB. A foto será anexada ao concluir.</small></>}</div>}{erroAcao && <p className="hs-v5-upload-error" role="alert">{erroAcao}</p>}<div className="hs-v3-action-buttons">{acoes.map(acao => <button key={acao} type="button" className={`hs-v3-button ${acao === 'devolver' ? 'hs-v3-button-warn' : 'hs-v3-button-primary'}`} onClick={() => executar(acao)} disabled={salvando || enviandoFotos || (acao === 'concluir' && exigeFoto && !selecionado.foto_conclusao_ok && !fotoConclusao)}>{salvando ? 'Registrando...' : NOMES_ACOES[acao] || acao}</button>)}</div>{acoes.some(acao => acao === 'devolver' || (acao === 'concluir' && !exigeFoto)) && <small>Na devolução ou conclusão sem exigência de foto, informe pelo menos 10 caracteres.</small>}</section>}
+            </SecaoRecolhivel>
+            <SecaoRecolhivel id={`hs-v6-${selecionado.id}-fotos`} icone="camera" titulo="Fotos e evidências"
+              resumo={`${fotos.length} de 15 foto(s)`}
+              aberta={secoesAbertas.fotos} onAlternar={() => alternarSecao('fotos')}>
           <section className="hs-v5-photo-section" aria-label="Fotos do serviço">
-            <div className="hs-v3-section-head"><h4><SIcon nome="camera" size={18}/>Fotos e evidências</h4><span>{fotos.length} de 15 fotos</span></div>
             <p className="hs-v5-photo-hint">Fotografias de antes, durante, depois e da fiscalização. Cada foto fica registrada com o autor e a data.</p>
-            <GradeFotos fotos={fotos} apiUrl={apiUrl} token={token} servicoId={selecionado.id}/>
+            <GradeFotos key={selecionado.id} fotos={fotos} apiUrl={apiUrl} token={token} servicoId={selecionado.id}/>
             {selecionado.status !== 'Concluído' && <div className="hs-v5-photo-upload">
               <label htmlFor="hs-v5-etapa-foto">Etapa da fotografia</label>
               <select id="hs-v5-etapa-foto" value={etapaFoto} onChange={e=>setEtapaFoto(e.target.value)} disabled={enviandoFotos}>
@@ -581,13 +786,19 @@ export default function CentralServicos({ apiUrl, usuario, condominios = [], lin
               <small>JPG, PNG e WebP · até 4 MB por foto · máximo de 15 por serviço, exceto evidência obrigatória de conclusão.</small>
             </div>}
           </section>
-          <div className="hs-v3-section-head hs-v3-history-heading"><h4><SIcon nome="clock" size={17}/>Histórico de atividades</h4><span>{historico.length} registros</span></div><ol className="hs-v3-timeline">{historico.length ? historico.map(ev => <li key={ev.id}><span className="hs-v3-timeline-dot"/><div><strong>{String(ev.acao || 'Atualização').replaceAll('_', ' ')}</strong><small>{ev.autor} · {dataBR(ev.data)}</small>{ev.observacao && <p>{ev.observacao}</p>}</div></li>) : <li className="hs-v3-timeline-empty">Nenhum evento encontrado.</li>}</ol>
+            </SecaoRecolhivel>
+            <SecaoRecolhivel id={`hs-v6-${selecionado.id}-historico`} icone="clock" titulo="Histórico de atividades"
+              resumo={`${historico.length} registro(s)`}
+              aberta={secoesAbertas.historico} onAlternar={() => alternarSecao('historico')}>
+              <ol className="hs-v3-timeline">{historico.length ? historico.map(ev => <li key={ev.id}><span className="hs-v3-timeline-dot"/><div><strong>{String(ev.acao || 'Atualização').replaceAll('_', ' ')}</strong><small>{ev.autor} · {dataBR(ev.data)}</small>{ev.observacao && <p>{ev.observacao}</p>}</div></li>) : <li className="hs-v3-timeline-empty">Nenhum evento encontrado.</li>}</ol>
+            </SecaoRecolhivel>
+          </div>
         </div>
       </aside>
     </div>}
 
     {novoAberto && <div className="hs-v3-modal-backdrop" ><form className="hs-v3-modal" ref={modalRef} onSubmit={criar} role="dialog" aria-modal="true" aria-labelledby="hs-v3-modal-title" noValidate>
-      <div className="hs-v3-modal-top"><div><span className="hs-v3-eyebrow">NOVA DEMANDA</span><h3 id="hs-v3-modal-title">Criar solicitação de serviço</h3><p>Organize a execução e a fiscalização em uma única tarefa.</p></div><button type="button" className="hs-v3-icon-button" aria-label="Fechar" onClick={fecharModal} disabled={salvando}><SIcon nome="close" size={20}/></button></div>
+      <div className="hs-v3-modal-top"><div><span className="hs-v3-eyebrow">NOVA DEMANDA</span><h3 id="hs-v3-modal-title">Criar solicitação de serviço</h3><p>Organize a execução e a fiscalização em uma única tarefa.</p></div></div>
       <div className="hs-v3-modal-body"><div className="hs-v3-form-block"><div className="hs-v3-form-step"><span>01</span><div><strong>Dados da solicitação</strong><small>Identifique o serviço, o condomínio e o prazo.</small></div></div>
         <div className="hs-v3-field"><label htmlFor="hs-v3-titulo">Título do serviço <em>*</em></label><input name="titulo" id="hs-v3-titulo" minLength={4} maxLength={180} required value={form.titulo} placeholder="Ex.: Verificar iluminação da garagem" onChange={e => alterarForm('titulo', e.target.value)}/></div>
         <div className="hs-v3-form-row"><div className="hs-v3-field"><label htmlFor="hs-v3-condominio">Condomínio <em>*</em></label><select id="hs-v3-condominio" required value={form.condominio_id} onChange={e => { setForm(f => ({ ...f, condominio_id: e.target.value, executores_ids: [], fiscalizadores_ids: [] })); setPesquisaExec(''); setPesquisaFiscal(''); setErroForm('') }}><option value="">Selecione o condomínio</option>{condominios.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></div><div className="hs-v3-field"><label htmlFor="hs-v3-prazo">Prazo <em>*</em></label><input type="date" id="hs-v3-prazo" min={diaHoje()} value={form.prazo} onChange={e => alterarForm('prazo', e.target.value)} required/></div></div>

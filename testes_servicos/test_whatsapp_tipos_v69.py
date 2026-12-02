@@ -13,7 +13,8 @@ class TiposV69Teste(unittest.TestCase):
     def test_ciclo_com_devolucao(self):
         s = self.c.novo(execs=[2], fisc=[6])
         self.assertEqual(self.tipos(), ['nova_tarefa', 'designacao_fiscal'])
-        for uid in (2, 6): self.c.acao(s, uid, 'confirmar')
+        self.c.acao(s, 2, 'confirmar')
+        self.c.verificar_ciencia_dispensada(s, 6)
         self.c.acao(s, 2, 'iniciar')
         self.c.concluir_com_foto(s, 2, 'Etapa concluida em teste.')
         self.assertEqual(self.tipos()[-1], 'pronto_fiscalizacao')
