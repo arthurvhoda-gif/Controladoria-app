@@ -352,6 +352,12 @@ def listar_previas_fila(request: Request, db: Session = Depends(sessao)):
             previa['evento'], servico.status,
             papel=participante.papel if participante else None,
             status_participante=participante.status if participante else None,
+            ciencia_dispensada=bool(
+                participante is not None
+                and destinatario.perfil in ('Controladoria', 'Solicitante')
+                and participante.confirmado_em is None
+                and participante.status == 'Recebido'
+            ),
             destinatario_eh_criador=(servico.criador_id == destinatario.id),
         )
         diagnostico_historico = (

@@ -13,7 +13,7 @@ ORIGENS = {
     "validacao_final": {"concluir", "fiscalizar"},
     "servico_validado": {"validar"},
 }
-ACOES_CONHECIDAS = {"criado", "confirmar", "iniciar", "concluir", "fiscalizar", "devolver", "validar"}
+ACOES_CONHECIDAS = {"criado", "confirmar", "iniciar", "concluir", "fiscalizar", "devolver", "validar", "ciencia_automatica"}
 
 
 def resultado(situacao, motivo, evento_superador=None):

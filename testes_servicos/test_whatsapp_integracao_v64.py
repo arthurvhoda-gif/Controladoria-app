@@ -74,7 +74,7 @@ class DiagnosticoPreviaV64Teste(unittest.TestCase):
         self.autorizar(1, 2, 6)
         servico = self.cenario.novo(execs=[2], fisc=[6])
         self.cenario.acao(servico, 2, 'confirmar')
-        self.cenario.acao(servico, 6, 'confirmar')
+        self.cenario.verificar_ciencia_dispensada(servico, 6)
         self.cenario.acao(servico, 2, 'iniciar')
         self.cenario.concluir_com_foto(servico, 2, 'Concluido em teste.')
         self.cenario.acao(servico, 6, 'validar', 'Fiscalizacao aprovada.')

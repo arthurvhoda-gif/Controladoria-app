@@ -94,7 +94,7 @@ class HaizeNavegadorV70(unittest.TestCase):
         env = dict(os.environ)
         env["VITE_API_URL"] = API
         cls.servidor = subprocess.Popen(
-            ["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", "4174", "--strictPort"],
+            [__import__('shutil').which('node'), str(FRONTEND / 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', '4174', '--strictPort'],
             cwd=FRONTEND,
             env=env,
             stdout=subprocess.DEVNULL,
@@ -157,6 +157,16 @@ class HaizeNavegadorV70(unittest.TestCase):
         self.leituras_avisos_ficticios = []
         self.erros_js = []
         self.page.on("pageerror", lambda erro: self.erros_js.append(str(erro)))
+        # Requisicoes externas nao simuladas sao bloqueadas.
+        self.contexto.route(
+            "**/*",
+            lambda rota: (
+                rota.continue_()
+                if rota.request.url.startswith(BASE + "/")
+                else rota.abort()
+            ),
+        )
+
         self.page.route(API + "/**", self.responder_api)
 
     def tearDown(self):
@@ -182,6 +192,63 @@ class HaizeNavegadorV70(unittest.TestCase):
             status = 503 if self.falha_temporaria_perfil else (401 if self.sessao_invalida else 200)
             resposta = {"detail": "Indisponibilidade temporária fictícia"} if status == 503 else (
                 {"detail": "Sessão expirada"} if status == 401 else self.usuario)
+        elif caminho in (
+            "/express/catalogos",
+            "/express/inicializacao",
+        ):
+            if self.usuario["perfil"] not in (
+                "Controladoria", "Solicitante"
+            ):
+                status, resposta = 403, {
+                    "detail": "Acesso nao permitido."
+                }
+            else:
+                resposta = {
+                    "condominios": [{
+                        "id": 1,
+                        "nome": "Condomínio Fictício A",
+                        "cnpj": None,
+                        "codigo": "TESTE",
+                    }],
+                    "categorias": [],
+                    "fornecedores": [],
+                }
+
+                if caminho == "/express/inicializacao":
+                    resposta["solicitacoes"] = [
+                        pedido for pedido in PEDIDOS
+                        if self.usuario["perfil"] == "Controladoria"
+                        or pedido["solicitante_id"] == self.usuario["id"]
+                    ]
+
+        elif (
+            caminho.startswith("/express/solicitacoes/")
+            and caminho.endswith("/detalhes")
+        ):
+            identificador = int(caminho.split("/")[3])
+
+            autorizado = any(
+                pedido["id"] == identificador
+                and (
+                    self.usuario["perfil"] == "Controladoria"
+                    or (
+                        self.usuario["perfil"] == "Solicitante"
+                        and pedido["solicitante_id"] == self.usuario["id"]
+                    )
+                )
+                for pedido in PEDIDOS
+            )
+
+            if autorizado:
+                resposta = {
+                    "historico": [],
+                    "anexos": [],
+                }
+            else:
+                status, resposta = 404, {
+                    "detail": "Solicitação não encontrada."
+                }
+
         elif caminho == "/solicitacoes":
             resposta = PEDIDOS if self.usuario["perfil"] != "Checklist" else []
         elif caminho == "/condominios":
@@ -195,6 +262,46 @@ class HaizeNavegadorV70(unittest.TestCase):
                 resposta = {"alertas": "dados indevidos"}
             else:
                 resposta = {"alertas": self.alertas_checklist_ficticios}
+        elif caminho == "/servicos/painel":
+            if self.usuario["perfil"] not in (
+                "Controladoria", "Solicitante", "Checklist"
+            ):
+                status, resposta = 403, {
+                    "detail": "Acesso não permitido."
+                }
+
+            elif self.falha_consulta_servicos:
+                status, resposta = 403, {
+                    "detail": "Permissões alteradas."
+                }
+
+            elif self.lista_servicos_indisponivel:
+                status, resposta = 503, {
+                    "detail": "Serviços temporariamente indisponíveis"
+                }
+
+            else:
+                resposta = {
+                    "servicos": [
+                        item for item in self.servicos_ficticios
+                        if not (
+                            self.detalhe_servico_revogado
+                            and item["id"] == 17
+                        )
+                    ],
+                    "notificacoes": [
+                        aviso for aviso in self.avisos_servicos_ficticios
+                        if aviso.get(
+                            "destinatario_id", self.usuario["id"]
+                        ) == self.usuario["id"]
+                    ],
+                    "responsaveis": (
+                        self.pessoas_servicos_ficticios
+                        if self.usuario["perfil"] == "Controladoria"
+                        else []
+                    ),
+                }
+
         elif caminho == "/servicos/notificacoes":
             if self.falha_consulta_servicos:
                 status, resposta = 403, {"detail": "Permissões alteradas. Faça nova consulta."}
@@ -217,6 +324,54 @@ class HaizeNavegadorV70(unittest.TestCase):
                 resposta = {"ok": True}
             except (ValueError, StopIteration):
                 status, resposta = 404, {"detail": "Aviso não encontrado."}
+        elif caminho in (
+            "/servicos/17/visao",
+            "/servicos/18/visao",
+        ):
+            identificador = int(caminho.split("/")[2])
+
+            self.consultas_detalhe_servico += 1
+
+            if self.usuario["perfil"] not in (
+                "Controladoria", "Solicitante", "Checklist"
+            ):
+                status, resposta = 403, {
+                    "detail": "Acesso não permitido."
+                }
+
+            elif self.link_servico_indisponivel:
+                status, resposta = 503, {
+                    "detail": "Falha temporária na rede de teste"
+                }
+
+            elif (
+                self.detalhe_servico_revogado
+                and identificador == 17
+            ):
+                status, resposta = 404, {
+                    "detail": "Serviço não encontrado."
+                }
+
+            else:
+                servico = next(
+                    (
+                        item for item in self.servicos_ficticios
+                        if item["id"] == identificador
+                    ),
+                    None
+                )
+
+                if servico is None:
+                    status, resposta = 404, {
+                        "detail": "Serviço não encontrado."
+                    }
+                else:
+                    resposta = {
+                        "servico": servico,
+                        "historico": [],
+                        "fotos": [],
+                    }
+
         elif caminho == "/servicos/17":
             self.consultas_detalhe_servico += 1
             if self.link_servico_indisponivel:
@@ -318,8 +473,8 @@ class HaizeNavegadorV70(unittest.TestCase):
     def login(self, email="admin@teste.local", caminho=""):
         self.page.goto(BASE + caminho, wait_until="domcontentloaded")
         expect(self.page.locator(".login-screen")).to_be_visible()
-        self.page.get_by_placeholder("nome@haize.com.br").fill(email)
-        self.page.locator('input[type="password"]').fill("SenhaFicticiaDeTeste123")
+        self.page.locator("#login-email").fill(email)
+        self.page.locator("#login-senha").fill("SenhaFicticiaDeTeste123")
         self.page.get_by_role("button", name="Entrar na Plataforma").click()
         expect(self.page.locator(".sidebar-nav")).to_be_visible()
         expect(self.page.locator(".login-screen")).to_have_count(0)
@@ -532,7 +687,7 @@ class HaizeNavegadorV70(unittest.TestCase):
         modal.locator(".hs-v3-people-list[aria-label='Escolher executores'] input[type=checkbox]").first.check()
         modal.get_by_role("button", name="Criar serviço", exact=False).click()
         expect(self.page.get_by_role("dialog", name="Serviço #18")).to_be_visible()
-        self.page.get_by_role("button", name="Fechar detalhes do serviço").click()
+        self.page.get_by_role("button", name="Fechar detalhes").click()
         self.page.get_by_role("button", name="Ver alertas e notificações").click()
         expect(self.page.get_by_text("Tarefas e serviços (1)")).to_be_visible()
         expect(self.page.get_by_text("Nova tarefa criada na Controladoria")).to_be_visible()

@@ -34,7 +34,21 @@ export default defineConfig({
         clientsClaim: true,
         cleanupOutdatedCaches: true,
         navigateFallback: null,
-        globIgnores: ['**/index.html'],
+        // O app depende de API online: manter offline apenas o shell essencial.
+        // Bibliotecas pesadas e telas raras sao carregadas quando realmente usadas.
+        globIgnores: [
+          '**/index.html',
+          '**/assets/exceljs.min-*.js',
+          '**/assets/GraficoCondominios-*.js',
+          '**/assets/CentralFinanceira-*.js',
+          '**/assets/CentralFinanceira-*.css',
+          '**/assets/CentralServicos-*.js',
+          '**/assets/CentralServicos-*.css',
+          '**/assets/GestaoContatosWhatsApp-*.js',
+          '**/assets/GestaoContatosWhatsApp-*.css',
+          '**/assets/InstalacaoPush-*.js',
+          '**/assets/PreferenciasWhatsApp-*.js'
+        ],
         importScripts: ['/push-sw-v74.js'],
         runtimeCaching: [
           {

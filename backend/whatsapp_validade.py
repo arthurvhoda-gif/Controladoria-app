@@ -21,7 +21,8 @@ STATUS_FISC_APROVADO = 'Aprovado'
 # Resultado possível: coerente, possivelmente_desatualizado, informativo, revisar.
 # Nenhuma dessas classificações autoriza um envio automático.
 def avaliar_vigencia(evento, status_servico, *, papel=None,
-                     status_participante=None, destinatario_eh_criador=False):
+                     status_participante=None, destinatario_eh_criador=False,
+                     ciencia_dispensada=False):
     """Avalia indícios atuais; NÃO determina historicamente a validade do aviso.
 
     Retorna dict com situacao e motivo, exclusivamente para diagnóstico.
@@ -55,6 +56,13 @@ def avaliar_vigencia(evento, status_servico, *, papel=None,
         return resultado('revisar', 'O papel do destinatário não corresponde ao tipo de aviso.')
 
     if evento in ('nova_tarefa', 'designacao_fiscal'):
+        if (ciencia_dispensada is True
+                and status_participante == STATUS_CIENTE
+                and status_servico != STATUS_FECHADO):
+            return resultado(
+                'coerente',
+                'Ciência dispensada; a etapa do destinatário permanece pendente.'
+            )
         if status_participante == STATUS_NOVO and status_servico != STATUS_FECHADO:
             return resultado('coerente', 'Destinatário ainda não confirmou ciência.')
         return resultado('possivelmente_desatualizado', 'Ciência possivelmente já confirmada ou tarefa encerrada.')

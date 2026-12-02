@@ -148,8 +148,8 @@ class RastreabilidadeV65(unittest.TestCase):
         src = ARQUIVO.read_text(encoding='utf-8')
         inicio = src.index('def atualizar(servico_id: int,')
         bloco = src[inicio:]
-        self.assertEqual(bloco.count('evento_atual = evento(db, servico, user,'), 6)
-        self.assertEqual(bloco.count('evento_origem=evento_atual'), 4)
+        self.assertEqual(bloco.count('evento_atual = evento(db, servico, user,'), 7)
+        self.assertEqual(bloco.count('evento_origem=evento_atual'), 5)
 
     def test_migracao_registrada_sem_execucao_automatica(self):
         texto = (RAIZ / 'migracoes' / 'v65_servicos_avisos_evento_id.sql').read_text(encoding='utf-8')

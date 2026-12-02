@@ -1,5 +1,5 @@
-/* Controladoria Haize V7.4 — receptor Web Push.
- * Só atua quando houver assinatura e envio pelo servidor (não habilitados ainda).
+/* Controladoria Haize — receptor Web Push Android e iPhone.
+ * Entrega somente para aparelhos com assinatura autorizada pelo usuario.
  * O conteúdo da notificação é genérico para não expor informações na tela bloqueada.
  */
 // Diagnóstico sem conteúdo sensível: confirma se o aparelho executa o
@@ -45,12 +45,28 @@ self.addEventListener('push', (event) => {
   }
 
   const url = new URL(destino, self.registration.scope).href;
-  event.waitUntil(self.registration.showNotification(titulo, {
+  const exibir = self.registration.showNotification(titulo, {
     body: corpo,
     // Sem ícones adicionais no teste: evita interferência de recursos externos.
     tag,
     data: { destino: url },
-  }));
+  });
+  // Web Push ja e entregue aos aparelhos autorizados. Se o app estiver
+  // aberto, pedir que consulte o estado mais recente do proprio usuario.
+  // Nao enviamos notificacoes, dados de tarefas nem tokens pela mensagem.
+  if (payload?.tipo === 'haize-servico-v1') {
+    const sincronizar = (async () => {
+      const janelas = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const janela of janelas) {
+        if (new URL(janela.url).origin === self.location.origin) {
+          janela.postMessage({ tipo: 'haize-avisos-sincronizar-v1' });
+        }
+      }
+    })();
+    event.waitUntil(Promise.all([exibir, sincronizar]));
+  } else {
+    event.waitUntil(exibir);
+  }
 });
 
 self.addEventListener('notificationclick', (event) => {

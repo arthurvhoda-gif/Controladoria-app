@@ -5,6 +5,7 @@ participantes continuam legíveis via fallback da coluna responsavel_id.
 """
 from datetime import date, datetime, timezone
 from io import BytesIO
+from collections import defaultdict
 from zoneinfo import ZoneInfo
 from typing import Literal
 
@@ -13,7 +14,7 @@ from fastapi.responses import Response
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, case
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 import models
 import push_automatico
@@ -66,7 +67,7 @@ class ServicoNovo(BaseModel):
 
 
 class ServicoAcao(BaseModel):
-    acao: Literal['confirmar', 'iniciar', 'concluir', 'validar', 'devolver']
+    acao: Literal['confirmar', 'iniciar', 'concluir', 'concluir_validar', 'validar', 'devolver']
     observacao: str = Field(default='', max_length=3000)
 
 
@@ -77,14 +78,8 @@ def obter_usuario(request: Request, db: Session):
     return user
 
 
-def participantes(db, servico):
-    registros = db.query(models.ServicoParticipante).filter(
-        models.ServicoParticipante.servico_id == servico.id
-    ).order_by(models.ServicoParticipante.id).all()
-    if registros:
-        return registros
-    # Compatibilidade de leitura: tarefas V1 não são modificadas em GET.
-    # A migração funcional do primeiro clique é feita somente em POST, sob lock.
+def participantes_legados(servico):
+    # Compatibilidade: tarefas V1 sem participantes nao sao alteradas em GET.
     if servico.responsavel_id:
         return [models.ServicoParticipante(
             servico_id=servico.id, usuario_id=servico.responsavel_id,
@@ -95,6 +90,13 @@ def participantes(db, servico):
                     STATUS_FECHADO: STATUS_EXEC_CONCLUIDO}.get(servico.status, STATUS_NOVO),
         )]
     return []
+
+
+def participantes(db, servico):
+    registros = db.query(models.ServicoParticipante).filter(
+        models.ServicoParticipante.servico_id == servico.id
+    ).order_by(models.ServicoParticipante.id).all()
+    return registros if registros else participantes_legados(servico)
 
 
 def garantir_participantes_legados(db, servico):
@@ -144,6 +146,8 @@ def evento(db, servico, autor, acao, observacao=''):
 TIPOS_AVISO = frozenset(('nova_tarefa', 'designacao_fiscal', 'pronto_fiscalizacao', 'devolucao', 'validacao_final', 'servico_validado'))
 
 
+
+
 def notificar(db, destino_id, servico, mensagem, *, evento_origem=None, tipo_evento=None):
     if tipo_evento is not None and tipo_evento not in TIPOS_AVISO:
         raise ValueError('Tipo de aviso desconhecido.')
@@ -174,6 +178,8 @@ def notificar(db, destino_id, servico, mensagem, *, evento_origem=None, tipo_eve
         ))
 
 
+
+
 def publicar_para(db, servico, pessoas, mensagem, excluir=None, *, evento_origem=None, tipo_evento=None):
     ids = {p.usuario_id for p in pessoas if p.usuario_id and p.usuario_id != excluir}
     for uid in ids:
@@ -186,14 +192,14 @@ def perfis_participantes(db, pessoas):
 
 
 def status_participante(p, perfis):
-    if p.status == STATUS_NOVO and perfis.get(p.usuario_id) == 'Controladoria':
+    if p.status == STATUS_NOVO and perfis.get(p.usuario_id) in ('Controladoria', 'Solicitante'):
         return STATUS_CIENTE
     return p.status
 
 
 def rotulo_participante(p, perfis):
     status = status_participante(p, perfis)
-    if status == STATUS_CIENTE and perfis.get(p.usuario_id) == 'Controladoria' and p.confirmado_em is None:
+    if status == STATUS_CIENTE and perfis.get(p.usuario_id) in ('Controladoria', 'Solicitante') and p.confirmado_em is None:
         return 'Ciência dispensada'
     return status
 
@@ -241,13 +247,14 @@ def status_efetivo(servico, pessoas, perfis):
     # Compatibilidade com tarefas abertas na versão anterior, sem alterar dados em GET.
     if servico.status == STATUS_FECHADO or not pessoas:
         return servico.status
-    if any(perfis.get(p.usuario_id) == 'Controladoria' for p in pessoas):
+    if any(perfis.get(p.usuario_id) in ('Controladoria', 'Solicitante') for p in pessoas):
         return derivar_status(pessoas, perfis)
     return servico.status
 
 
-def serializar(servico, db=None, user=None):
-    pessoas = participantes(db, servico) if db else []
+def serializar(servico, db=None, user=None, pessoas=None):
+    if pessoas is None:
+        pessoas = participantes(db, servico) if db else []
     executores = [p for p in pessoas if p.papel == 'executor']
     fiscais = [p for p in pessoas if p.papel == 'fiscalizador']
     perfis = perfis_participantes(db, pessoas) if db is not None else {}
@@ -263,10 +270,17 @@ def serializar(servico, db=None, user=None):
             if status_participante(me, perfis) == STATUS_CIENTE and atual != STATUS_FECHADO:
                 acoes.append('iniciar')
             if me.status == STATUS_EXECUCAO and atual != STATUS_FECHADO:
-                acoes.append('concluir')
+                direto = (
+                    user.perfil == 'Controladoria'
+                    and not fiscais
+                    and all(p.usuario_id == user.id
+                            or p.status == STATUS_EXEC_CONCLUIDO
+                            for p in executores)
+                )
+                acoes.append('concluir_validar' if direto else 'concluir')
                 obrigatoria = user.perfil == 'Checklist'
                 evidencia_ok = foto_conclusao(db, servico, me) if obrigatoria else False
-        if me and me.papel == 'fiscalizador' and user.perfil != 'Controladoria' and atual == STATUS_FISCALIZACAO and me.status == STATUS_CIENTE:
+        if me and me.papel == 'fiscalizador' and user.perfil != 'Controladoria' and atual == STATUS_FISCALIZACAO and status_participante(me, perfis) == STATUS_CIENTE:
             acoes += ['validar', 'devolver']
         if user.perfil == 'Controladoria' and atual == STATUS_VALIDACAO:
             acoes += ['validar', 'devolver']
@@ -281,6 +295,11 @@ def serializar(servico, db=None, user=None):
                             'status': rotulo_participante(p, perfis)} for p in fiscais],
         'acoes_disponiveis': list(dict.fromkeys(acoes)),
         'foto_conclusao_obrigatoria': obrigatoria, 'foto_conclusao_ok': evidencia_ok,
+        'foto_conclusao_registrada': evidencia_ok,
+        'fiscalizacao_final_controladoria': bool(
+            user is not None and user.perfil == 'Controladoria'
+            and atual == STATUS_VALIDACAO and any(
+                p.usuario_id == user.id for p in fiscais)),
         'criador_id': servico.criador_id, 'criador': servico.criador_nome,
         'titulo': servico.titulo, 'descricao': servico.descricao,
         'prioridade': servico.prioridade, 'prazo': servico.prazo.isoformat(),
@@ -289,6 +308,9 @@ def serializar(servico, db=None, user=None):
         'atualizado_em': servico.atualizado_em.isoformat() if servico.atualizado_em else None,
         'atrasado': servico.status != STATUS_FECHADO and servico.prazo < hoje(),
     }
+
+
+
 
 
 @router.get('/responsaveis')
@@ -320,7 +342,21 @@ def listar(request: Request, db: Session = Depends(sessao)):
         ))
         if user.perfil == 'Checklist':
             query = query.filter(models.ServicoInterno.condominio_id == user.condominio_id)
-    return [serializar(s, db, user) for s in query.order_by(models.ServicoInterno.id.desc()).limit(500).all()]
+    itens = query.order_by(models.ServicoInterno.id.desc()).limit(500).all()
+    if not itens:
+        return []
+    # Antigo: uma ida ao Neon para CADA tarefa (N+1).
+    # Novo: busca participantes de todas as tarefas visiveis em uma consulta.
+    por_servico = defaultdict(list)
+    atuais = db.query(models.ServicoParticipante).filter(
+        models.ServicoParticipante.servico_id.in_([s.id for s in itens])
+    ).order_by(models.ServicoParticipante.id).all()
+    for pessoa in atuais:
+        por_servico[pessoa.servico_id].append(pessoa)
+    return [
+        serializar(s, db, user, pessoas=por_servico.get(s.id) or participantes_legados(s))
+        for s in itens
+    ]
 
 
 @router.post('', status_code=201)
@@ -371,20 +407,29 @@ def criar(dados: ServicoNovo, request: Request, db: Session = Depends(sessao),
     evento_criacao = evento(db, servico, autor, 'criado',
            f'Executores: {", ".join(por_id[i].nome for i in exec_ids)}; '
            f'Fiscalizadores: {", ".join(por_id[i].nome for i in fiscais_ids) or "nenhum"}')
+    criados = []
     for papel, lista in (('executor', exec_ids), ('fiscalizador', fiscais_ids)):
         for uid in lista:
             pessoa = por_id[uid]
-            db.add(models.ServicoParticipante(
+            requer_ciencia = pessoa.perfil == 'Checklist'
+            participante = models.ServicoParticipante(
                 servico_id=servico.id, usuario_id=uid,
                 usuario_nome=pessoa.nome, papel=papel,
-                status=STATUS_CIENTE if pessoa.perfil == 'Controladoria' else STATUS_NOVO,
-            ))
+                status=STATUS_NOVO if requer_ciencia else STATUS_CIENTE,
+                confirmado_em=None,
+            )
+            db.add(participante)
+            criados.append(participante)
+            if not requer_ciencia:
+                # Registro de auditoria: o usuário NÃO confirmou manualmente.
+                evento(db, servico, autor, 'ciencia_automatica',
+                       f'Ciência dispensada para {pessoa.nome} ({pessoa.perfil}), designado como {papel}.')
             notificar(db, uid, servico, (
                 f'Nova tarefa para executar: {servico.titulo}' if papel == 'executor'
                 else f'Você foi designado para fiscalizar: {servico.titulo}'
             ), evento_origem=evento_criacao, tipo_evento='nova_tarefa' if papel == 'executor' else 'designacao_fiscal')
-    db.flush()
-    servico.status = derivar_status(participantes(db, servico), {uid: p.perfil for uid, p in por_id.items()})
+    servico.status = derivar_status(
+        criados, {uid: p.perfil for uid, p in por_id.items()})
     db.commit()
     if background_tasks is not None and push_automatico.despacho_habilitado():
         background_tasks.add_task(push_automatico.processar_fila)
@@ -491,10 +536,14 @@ def expressao_aviso_resolvido(db, user):
     fechou = s.status == STATUS_FECHADO
     # Tipos NULL são legados: não inferir a intenção pelo texto da mensagem.
     # 'servico_validado' é informativo e permanece até a leitura real.
-    ciencia = tem_execucao if user.perfil == 'Controladoria' else tem_ciencia
+    ciencia = tem_execucao if user.perfil != 'Checklist' else tem_ciencia
     return case(
         (a.tipo_evento == 'nova_tarefa', or_(fechou, ciencia, and_(~vinculo.exists(), s.status != STATUS_NOVO))),
-        (a.tipo_evento == 'designacao_fiscal', or_(fechou, tem_ciencia, user.perfil == 'Controladoria')),
+        (a.tipo_evento == 'designacao_fiscal', or_(
+            fechou,
+            tem_ciencia if user.perfil == 'Checklist' else tem_fiscalizacao,
+            user.perfil == 'Controladoria'
+        )),
         (a.tipo_evento == 'pronto_fiscalizacao', or_(fechou, tem_fiscalizacao, anterior_a_devolucao, s.status != STATUS_FISCALIZACAO, user.perfil == 'Controladoria')),
         (a.tipo_evento == 'validacao_final', or_(fechou, anterior_a_devolucao, s.status != STATUS_VALIDACAO)),
         (a.tipo_evento == 'devolucao', or_(fechou, concluiu, anterior_a_devolucao)),
@@ -518,6 +567,20 @@ def notificacoes(request: Request, db: Session = Depends(sessao)):
              'criada_em': a.criado_em.isoformat()} for a, resolvido in avisos]
 
 
+@router.get('/painel')
+def painel_rapido(request: Request, db: Session = Depends(sessao)):
+    """Lista, avisos e responsáveis em uma requisição autenticada.
+
+    As funções originais mantêm os mesmos filtros e permissões.
+    """
+    user = obter_usuario(request, db)
+    return {
+        'servicos': listar(request, db),
+        'notificacoes': notificacoes(request, db),
+        'responsaveis': responsaveis(request, db) if user.perfil == 'Controladoria' else [],
+    }
+
+
 @router.post('/notificacoes/{aviso_id}/ler')
 def ler_aviso(aviso_id: int, request: Request, db: Session = Depends(sessao)):
     user = obter_usuario(request, db)
@@ -530,6 +593,35 @@ def ler_aviso(aviso_id: int, request: Request, db: Session = Depends(sessao)):
         aviso.lida_em = agora()
         db.commit()
     return {'ok': True}
+
+
+@router.get('/{servico_id}/visao')
+def visao_rapida(servico_id: int, request: Request, db: Session = Depends(sessao)):
+    """Ficha autorizada + histórico + metadados das fotos.
+
+    Nunca inclui bytes das fotografias, que exigem endpoint protegido próprio.
+    """
+    user = obter_usuario(request, db)
+    servico = obter_servico(db, servico_id, user)
+    eventos = db.query(models.ServicoEvento).filter(
+        models.ServicoEvento.servico_id == servico_id,
+    ).order_by(models.ServicoEvento.id.asc()).all()
+    fotos = db.query(models.ServicoFoto).options(load_only(
+        models.ServicoFoto.id, models.ServicoFoto.servico_id,
+        models.ServicoFoto.etapa, models.ServicoFoto.legenda,
+        models.ServicoFoto.autor_nome, models.ServicoFoto.tamanho_bytes,
+        models.ServicoFoto.criado_em,
+    )).filter(
+        models.ServicoFoto.servico_id == servico_id,
+    ).order_by(models.ServicoFoto.id.desc()).all()
+    return {
+        'servico': serializar(servico, db, user),
+        'historico': [{
+            'id': e.id, 'acao': e.acao, 'autor': e.autor_nome,
+            'observacao': e.observacao, 'data': e.criado_em.isoformat(),
+        } for e in eventos],
+        'fotos': [_foto_info(f) for f in fotos],
+    }
 
 
 @router.get('/{servico_id}')
@@ -565,13 +657,21 @@ def atualizar(servico_id: int, dados: ServicoAcao, request: Request, db: Session
     atual = status_efetivo(servico, pessoas, perfis)
     acao = dados.acao
     observacao = dados.observacao.strip()
-    if (acao == 'devolver' or (acao == 'concluir' and user.perfil != 'Checklist')) and len(observacao) < 10:
+    # Zelador encerra sua etapa com foto obrigatoria e texto opcional.
+    # Demais perfis e devolucoes mantem a exigencia de justificativa escrita.
+    if (acao in ('concluir_validar', 'devolver') or
+            (acao == 'concluir' and user.perfil != 'Checklist')) and len(observacao) < 10:
         raise HTTPException(400, detail='Informe uma observação com pelo menos 10 caracteres.')
     if servico.status == STATUS_FECHADO:
         raise HTTPException(409, detail='Serviço já concluído.')
 
+    # Os avisos anteriores do ator deixam de ser pendencias na mesma
+    # transacao. Acoes rejeitadas nao alteram o banco (rollback).
+
     evento_atual = None
     if acao == 'confirmar':
+        if user.perfil != 'Checklist':
+            raise HTTPException(403, detail='Somente zeladores precisam confirmar ciência.')
         if not eu:
             raise HTTPException(403, detail='Você não está designado a este serviço.')
         if user.perfil == 'Controladoria' or eu.status != STATUS_NOVO:
@@ -596,11 +696,38 @@ def atualizar(servico_id: int, dados: ServicoAcao, request: Request, db: Session
             raise HTTPException(400, detail='Anexe uma foto de depois da execução, enviada por você nesta etapa.')
         eu.status = STATUS_EXEC_CONCLUIDO
         eu.concluido_em = agora()
-        evento_atual = evento(db, servico, user, 'concluir', observacao)
+        evento_atual = evento(db, servico, user, 'concluir',
+            observacao or ('Etapa concluída com evidência fotográfica.' if user.perfil == 'Checklist' else ''))
+    elif acao == 'concluir_validar':
+        # Atalho EXCLUSIVO da Controladoria que tambem executa a ultima etapa.
+        # Proibido pular fiscalizador ou executores pendentes. Mantem dois eventos.
+        if user.perfil != 'Controladoria':
+            raise HTTPException(403, detail='Somente a Controladoria pode concluir e validar em uma acao.')
+        if not eu or eu.papel != 'executor':
+            raise HTTPException(403, detail='Somente o executor designado pode concluir.')
+        if eu.status != STATUS_EXECUCAO:
+            raise HTTPException(409, detail='Inicie sua etapa antes de concluir.')
+        if any(p.papel == 'fiscalizador' for p in pessoas):
+            raise HTTPException(409, detail='Este serviço precisa passar pela fiscalização.')
+        if any(p.papel == 'executor' and p.usuario_id != user.id and
+               p.status != STATUS_EXEC_CONCLUIDO for p in pessoas):
+            raise HTTPException(409, detail='Há outros executores com etapas pendentes.')
+        eu.status = STATUS_EXEC_CONCLUIDO
+        eu.concluido_em = agora()
+        evento(db, servico, user, 'concluir', observacao)
+        servico.status = STATUS_FECHADO
+        evento_atual = evento(db, servico, user, 'validar',
+                             'Validação final realizada pela Controladoria após concluir a própria execução.')
+        publicar_para(db, servico, pessoas, f'Serviço validado: {servico.titulo}',
+                      excluir=user.id, evento_origem=evento_atual, tipo_evento='servico_validado')
     elif acao == 'validar':
         if atual == STATUS_FISCALIZACAO:
             if not eu or eu.papel != 'fiscalizador' or user.perfil == 'Controladoria':
                 raise HTTPException(403, detail='Somente fiscalizador designado pode fiscalizar.')
+            if eu.status == STATUS_NOVO and user.perfil != 'Checklist':
+                eu.status = STATUS_CIENTE
+                evento(db, servico, user, 'ciencia_automatica',
+                       'Ciência dispensada por regra operacional antes da fiscalização.')
             if eu.status != STATUS_CIENTE:
                 raise HTTPException(409, detail='Confirme ciência antes de fiscalizar.')
             eu.status = STATUS_FISC_APROVADO
@@ -614,13 +741,15 @@ def atualizar(servico_id: int, dados: ServicoAcao, request: Request, db: Session
                     p.status = STATUS_FISC_APROVADO if p.usuario_id == user.id else STATUS_DISPENSADO
                     if p.usuario_id == user.id:
                         p.validado_em = agora()
+                        evento(db, servico, user, 'fiscalizar',
+                               observacao or 'Fiscalização final aprovada.')
             servico.status = STATUS_FECHADO
             evento_atual = evento(db, servico, user, 'validar', observacao or 'Serviço validado pela Controladoria.')
             publicar_para(db, servico, pessoas, f'Serviço validado: {servico.titulo}', excluir=user.id, evento_origem=evento_atual, tipo_evento='servico_validado')
         else:
             raise HTTPException(409, detail='Ainda não é possível validar o serviço.')
     elif acao == 'devolver':
-        pode_fiscalizar = atual == STATUS_FISCALIZACAO and eu and eu.papel == 'fiscalizador' and eu.status == STATUS_CIENTE and user.perfil != 'Controladoria'
+        pode_fiscalizar = atual == STATUS_FISCALIZACAO and eu and eu.papel == 'fiscalizador' and status_participante(eu, perfis) == STATUS_CIENTE and user.perfil != 'Controladoria'
         pode_gestor = atual == STATUS_VALIDACAO and user.perfil == 'Controladoria'
         if not (pode_fiscalizar or pode_gestor):
             raise HTTPException(403, detail='Você não pode devolver neste momento.')
@@ -673,8 +802,12 @@ def _foto_info(foto):
 def listar_fotos(servico_id: int, request: Request, db: Session = Depends(sessao)):
     user = obter_usuario(request, db)
     obter_servico(db, servico_id, user)
-    registros = (db.query(models.ServicoFoto)
-                 .filter(models.ServicoFoto.servico_id == servico_id)
+    registros = (db.query(models.ServicoFoto).options(load_only(
+                     models.ServicoFoto.id, models.ServicoFoto.servico_id,
+                     models.ServicoFoto.etapa, models.ServicoFoto.legenda,
+                     models.ServicoFoto.autor_nome, models.ServicoFoto.tamanho_bytes,
+                     models.ServicoFoto.criado_em,
+                 )).filter(models.ServicoFoto.servico_id == servico_id)
                  .order_by(models.ServicoFoto.id.desc()).all())
     return [_foto_info(f) for f in registros]
 

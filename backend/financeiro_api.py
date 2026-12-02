@@ -8,6 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from hashlib import sha256
 from io import BytesIO
+from types import SimpleNamespace
 import re
 from uuid import UUID
 
@@ -16,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session
 
 import models
 from database import SessionLocal
@@ -161,16 +162,33 @@ def listar_solicitacoes(request: Request, db: Session = Depends(sessao)):
 def listar_lancamentos(solicitacao_id: int, request: Request, db: Session = Depends(sessao)):
     usuario_financeiro(request, db)
     sol = obter_solicitacao(db, solicitacao_id)
-    registros = db.query(models.FinanceiroLancamento).filter_by(solicitacao_id=sol.id).order_by(models.FinanceiroLancamento.id).all()
-    cps = db.query(models.FinanceiroComprovante).options(load_only(
-        models.FinanceiroComprovante.id, models.FinanceiroComprovante.lancamento_id,
-        models.FinanceiroComprovante.nome_arquivo, models.FinanceiroComprovante.tamanho_bytes,
-        models.FinanceiroComprovante.sha256)).filter(
-        models.FinanceiroComprovante.lancamento_id.in_([r.id for r in registros])
-    ).all() if registros else []
-    cp_map = {c.lancamento_id: c for c in cps}
-    totais = resumo_lancamentos(db, [sol.id])
-    return {'resumo': serializar_resumo(sol, totais.get(sol.id, {})),
+    # Um SELECT com LEFT JOIN substitui duas idas ao banco. Somente
+    # metadados do comprovante: o binario permanece protegido no download.
+    linhas = (
+        db.query(
+            models.FinanceiroLancamento,
+            models.FinanceiroComprovante.nome_arquivo,
+            models.FinanceiroComprovante.tamanho_bytes,
+            models.FinanceiroComprovante.sha256,
+        )
+        .outerjoin(models.FinanceiroComprovante,
+                   models.FinanceiroComprovante.lancamento_id == models.FinanceiroLancamento.id)
+        .filter(models.FinanceiroLancamento.solicitacao_id == sol.id)
+        .order_by(models.FinanceiroLancamento.id)
+        .all()
+    )
+    registros = [linha[0] for linha in linhas]
+    cp_map = {
+        linha[0].id: SimpleNamespace(nome_arquivo=linha[1],
+                                    tamanho_bytes=linha[2], sha256=linha[3])
+        for linha in linhas if linha[1] is not None
+    }
+    # Os lancamentos ja foram lidos: evita outro SELECT agregado ao Neon.
+    totais = {
+        'pagamentos': sum(r.valor_centavos for r in registros if r.tipo == 'pagamento'),
+        'estornos': sum(r.valor_centavos for r in registros if r.tipo == 'estorno'),
+    }
+    return {'resumo': serializar_resumo(sol, totais),
             'lancamentos': [serializar_lancamento(r, cp_map.get(r.id)) for r in registros]}
 
 

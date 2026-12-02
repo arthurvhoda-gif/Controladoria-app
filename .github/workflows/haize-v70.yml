@@ -11,6 +11,7 @@ on:
       - inteligencia-custos-v77-20261111
       - haize-intelligence-motor-v78-20261124
       - haize-intelligence-v80-autonoma
+      - integrar-express-v80-20261201
   pull_request:
     branches:
       - central-servicos-notificacoes-2026
@@ -72,6 +73,9 @@ jobs:
         working-directory: frontend
       - name: Testar detalhes de divergencias locais V7.6
         run: node --test src/divergenciasCustos.test.mjs
+        working-directory: frontend
+      - name: Testar caches e sincronizacao Express
+        run: node --test src/cacheFinanceiroExpress.test.mjs src/cacheServicosExpress.test.mjs src/pushSincronizacao.test.mjs
         working-directory: frontend
       - name: Compilar frontend
         run: npm run build

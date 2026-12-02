@@ -41,6 +41,17 @@ class MultiplosParticipantesTeste(unittest.TestCase):
     def acao(self, servico, uid, action, obs=''):
         return api.atualizar(servico['id'], api.ServicoAcao(acao=action, observacao=obs), self.req(uid), self.db)
 
+    def verificar_ciencia_dispensada(self, servico, uid):
+        detalhes = api.detalhes(servico['id'], self.req(uid), self.db)
+        self.assertNotIn('confirmar', detalhes['acoes_disponiveis'])
+        participante = self.db.query(models.ServicoParticipante).filter_by(
+            servico_id=servico['id'], usuario_id=uid
+        ).one()
+        self.assertIsNone(participante.confirmado_em)
+        with self.assertRaises(HTTPException) as cm:
+            self.acao(servico, uid, 'confirmar')
+        self.assertEqual(cm.exception.status_code, 403)
+
     def concluir_com_foto(self, servico, uid, obs=''):
         fixture.anexar_evidencia_teste(self.db, servico['id'], self.req(uid))
         return self.acao(servico, uid, 'concluir', obs)
@@ -53,14 +64,14 @@ class MultiplosParticipantesTeste(unittest.TestCase):
             self.assertEqual(len(api.listar(self.req(uid), self.db)), 1)
             self.assertEqual(len(api.notificacoes(self.req(uid), self.db)), 1)
         self.assertEqual(api.listar(self.req(3), self.db), [])
-        self.assertIn('confirmar', api.detalhes(s['id'], self.req(6), self.db)['acoes_disponiveis'])
+        self.verificar_ciencia_dispensada(s, 6)
         self.assertNotIn('iniciar', api.detalhes(s['id'], self.req(6), self.db)['acoes_disponiveis'])
 
     def test_execucoes_individuais_e_fiscalizacao(self):
         s = self.novo()
         self.acao(s, 2, 'confirmar')
         self.acao(s, 5, 'confirmar')
-        self.acao(s, 6, 'confirmar')
+        self.verificar_ciencia_dispensada(s, 6)
         self.assertEqual(api.detalhes(s['id'], self.req(1), self.db)['status'], 'Recebido')
         self.acao(s, 2, 'iniciar')
         # Exigência de iniciar e concluir por pessoa; um executor não finaliza o trabalho do outro.
@@ -82,7 +93,7 @@ class MultiplosParticipantesTeste(unittest.TestCase):
 
     def test_fiscalizador_pode_devolver_mas_nao_executar(self):
         s = self.novo(execs=[2], fisc=[6])
-        self.acao(s, 6, 'confirmar')
+        self.verificar_ciencia_dispensada(s, 6)
         with self.assertRaises(HTTPException) as cm:
             self.acao(s, 6, 'iniciar')
         self.assertEqual(cm.exception.status_code, 403)
@@ -96,7 +107,7 @@ class MultiplosParticipantesTeste(unittest.TestCase):
 
     def test_fiscalizador_nao_pode_validar_antes_de_todos_concluirem(self):
         s = self.novo()
-        self.acao(s, 6, 'confirmar')
+        self.verificar_ciencia_dispensada(s, 6)
         self.acao(s, 2, 'confirmar')
         self.acao(s, 2, 'iniciar')
         self.concluir_com_foto(s, 2, 'Etapa de reparo executada.')
@@ -121,8 +132,9 @@ class MultiplosParticipantesTeste(unittest.TestCase):
 
     def test_dois_fiscalizadores_ambos_precisam_validar(self):
         s = self.novo(execs=[2], fisc=[4, 6])
-        for u in (2, 4, 6):
-            self.acao(s, u, 'confirmar')
+        self.acao(s, 2, 'confirmar')
+        for u in (4, 6):
+            self.verificar_ciencia_dispensada(s, u)
         self.acao(s, 2, 'iniciar')
         self.concluir_com_foto(s, 2, 'Execução integral concluída e documentada.')
         a = self.acao(s, 4, 'validar')
