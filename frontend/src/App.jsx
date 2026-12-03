@@ -9,6 +9,7 @@ const PreferenciasWhatsApp = lazy(() => import('./PreferenciasWhatsApp'))
 const GestaoContatosWhatsApp = lazy(() => import('./GestaoContatosWhatsApp'))
 const InstalacaoPush = lazy(() => import('./InstalacaoPush'))
 const CentralFinanceira = lazy(() => import('./CentralFinanceira'))
+const HaizeBI = lazy(() => import('./HaizeBI'))
 const GraficoCondominios = lazy(() => import('./GraficoCondominios'))
 
 function CarregandoModulo() {
@@ -225,7 +226,9 @@ function App() {
     ? 'financeiro'
     : usuarioLogado?.perfil === 'Checklist' && !['checklist', 'servicos'].includes(paginaSolicitada)
       ? 'checklist'
-      : paginaSolicitada
+      : paginaSolicitada === 'bi' && usuarioLogado?.perfil !== 'Controladoria'
+        ? paginaInicialPorPerfil(usuarioLogado?.perfil)
+        : paginaSolicitada
   const concluirAberturaLink = useCallback((id) => {
     // Remove apenas o parâmetro de tarefa, preservando outros parâmetros e o hash.
     const url = new URL(window.location.href)
@@ -2969,6 +2972,10 @@ function App() {
                 <button className={pagina === 'analises' ? 'nav-item active' : 'nav-item'} onClick={() => { setPagina('analises'); setSidebarAberta(false); }}>
                   <span className="nav-icon"><IconeHaize nome="analyses" /></span><span>Análises & Rateio</span>
                 </button>
+                <button className={pagina === 'bi' ? 'nav-item active' : 'nav-item'}
+                  onClick={() => { setPagina('bi'); setSidebarAberta(false) }}>
+                  <span className="nav-icon"><IconeHaize nome="analyses" /></span><span>HAIZE BI</span>
+                </button>
               </>}
               <button className={pagina === 'solicitacoes' ? 'nav-item active' : 'nav-item'} onClick={() => { setPagina('solicitacoes'); setSidebarAberta(false); }}>
                 <span className="nav-icon"><IconeHaize nome="requests" /></span><span>Solicitações</span>
@@ -3046,7 +3053,7 @@ function App() {
                 Controladoria Haize {' / '} {pagina === 'dashboard' ? 'Visão Executiva' : pagina === 'solicitacoes' ? 'Solicitações' : pagina === 'checklist' ? 'Checklist' : pagina === 'servicos' ? 'Serviços Internos' : pagina === 'contatos-whatsapp' ? 'Contatos WhatsApp' : pagina}
               </span>
               <h1>
-                {pagina === 'dashboard' ? 'Painel Geral' : pagina === 'solicitacoes' ? (ehControladoria ? 'Central de Aprovações' : 'Minhas Solicitações') : pagina === 'checklist' ? (ehControladoria && abaChecklist === 'zeladores' ? 'Checklist · Gestão de Zeladores' : 'Checklist Operacional') : pagina === 'servicos' ? 'Central de Serviços' : pagina === 'contatos-whatsapp' ? 'Gestão de Contatos WhatsApp' : pagina.charAt(0).toUpperCase() + pagina.slice(1)}
+                {pagina === 'dashboard' ? 'Painel Geral' : pagina === 'solicitacoes' ? (ehControladoria ? 'Central de Aprovações' : 'Minhas Solicitações') : pagina === 'checklist' ? (ehControladoria && abaChecklist === 'zeladores' ? 'Checklist · Gestão de Zeladores' : 'Checklist Operacional') : pagina === 'servicos' ? 'Central de Serviços' : pagina === 'contatos-whatsapp' ? 'Gestão de Contatos WhatsApp' : pagina === 'bi' ? 'HAIZE BI' : pagina.charAt(0).toUpperCase() + pagina.slice(1)}
               </h1>
             </div>
           </div>
@@ -3595,6 +3602,14 @@ function App() {
                 </div>
               </div>
             </section>
+          </div>
+        )}
+
+        {ehControladoria && pagina === 'bi' && (
+          <div className="page">
+            <Suspense fallback={<CarregandoModulo />}>
+              <HaizeBI key={usuarioLogado.token} apiUrl={API_URL} token={usuarioLogado.token} />
+            </Suspense>
           </div>
         )}
 
