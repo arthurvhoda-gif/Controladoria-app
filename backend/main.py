@@ -50,6 +50,8 @@ from whatsapp_alertas import router as whatsapp_router
 from push_api import router as push_router
 import push_automatico
 from financeiro_api import router as financeiro_router
+from bi_v81 import router as bi_router
+import bi_operacional_v81
 
 # Cria todas as tabelas caso ainda não existam
 models.Base.metadata.create_all(bind=engine)
@@ -58,6 +60,7 @@ app = FastAPI(title="Controladoria Haize API")
 app.include_router(servicos_router)
 app.include_router(whatsapp_router)
 app.include_router(financeiro_router)
+app.include_router(bi_router)
 app.include_router(push_router)
 diagnostico_latencia.instalar(engine)
 
@@ -71,6 +74,13 @@ def _permissao_rota(method: str, path: str, perfil: str) -> bool:
     solicitante = perfil == 'Solicitante'
     vistoriador = perfil == 'Checklist'
     financeiro = perfil == 'Financeiro'
+    if method == 'GET' and path in (
+        '/bi/painel',
+        '/bi/lancamentos',
+        '/bi/manutencoes',
+        '/bi/operacional',
+    ):
+        return gestor
     if path in ('/express/catalogos', '/express/inicializacao') and method == 'GET':
         return gestor or solicitante
     if method == 'GET' and re.fullmatch(r'/express/solicitacoes/\d+/detalhes', path):
@@ -311,6 +321,9 @@ async def proteger_api(request: Request, call_next):
             return resposta
 
         resposta = await call_next(request)
+
+        if path.startswith('/bi/'):
+            resposta.headers['Cache-Control'] = 'no-store'
 
         tempo_ms = (
             perf_counter() - inicio_requisicao

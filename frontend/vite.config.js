@@ -42,6 +42,8 @@ export default defineConfig({
           '**/assets/GraficoCondominios-*.js',
           '**/assets/CentralFinanceira-*.js',
           '**/assets/CentralFinanceira-*.css',
+          '**/assets/HaizeBI-*.js',
+          '**/assets/HaizeBI-*.css',
           '**/assets/CentralServicos-*.js',
           '**/assets/CentralServicos-*.css',
           '**/assets/GestaoContatosWhatsApp-*.js',
