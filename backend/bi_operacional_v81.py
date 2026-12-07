@@ -87,6 +87,14 @@ def novo_grupo():
         "realizado_centavos": 0,
         "diferenca_centavos": 0,
         "comparaveis": 0,
+        "aprovado_comparavel_centavos": 0,
+        "realizado_comparavel_centavos": 0,
+        "economia_bruta_centavos": 0,
+        "excesso_centavos": 0,
+        "compras_com_economia": 0,
+        "compras_com_excesso": 0,
+        "compras_sem_variacao": 0,
+        "finalizadas_nao_comparaveis": 0,
         "pagamentos_centavos": 0,
         "estornos_centavos": 0,
         "pagamentos": 0,
@@ -96,8 +104,25 @@ def novo_grupo():
 
 
 def finalizar_grupo(grupo):
+    aprovado = grupo["aprovado_comparavel_centavos"]
+
+    economia_liquida = (
+        grupo["economia_bruta_centavos"]
+        - grupo["excesso_centavos"]
+    )
+
     return {
         **grupo,
+        "economia_liquida_centavos": (
+            economia_liquida
+            if grupo["comparaveis"]
+            else None
+        ),
+        "economia_percentual": (
+            round(economia_liquida * 100 / aprovado, 2)
+            if aprovado > 0
+            else None
+        ),
         "pago_liquido_centavos": (
             grupo["pagamentos_centavos"]
             - grupo["estornos_centavos"]
@@ -127,12 +152,34 @@ def somar_solicitacao(grupo, sol):
         else:
             grupo["realizado_centavos"] += realizado
 
-        if aprovado is not None and realizado is not None:
+        if (
+            aprovado is not None
+            and realizado is not None
+            and aprovado > 0
+            and realizado > 0
+        ):
             grupo["comparaveis"] += 1
 
-            grupo["diferenca_centavos"] += (
-                aprovado - realizado
-            )
+            grupo["aprovado_comparavel_centavos"] += aprovado
+            grupo["realizado_comparavel_centavos"] += realizado
+
+            diferenca = aprovado - realizado
+
+            grupo["diferenca_centavos"] += diferenca
+
+            if diferenca > 0:
+                grupo["economia_bruta_centavos"] += diferenca
+                grupo["compras_com_economia"] += 1
+
+            elif diferenca < 0:
+                grupo["excesso_centavos"] += abs(diferenca)
+                grupo["compras_com_excesso"] += 1
+
+            else:
+                grupo["compras_sem_variacao"] += 1
+
+        else:
+            grupo["finalizadas_nao_comparaveis"] += 1
 
 
 def somar_financeiro(grupo, lan):
@@ -350,6 +397,9 @@ def consultar_operacional(
 
     meses = []
 
+    acumulado = 0
+    comparaveis_acumulados = 0
+
     for n in range(
         mes_numero(inicio),
         mes_numero(fim) + 1,
@@ -357,9 +407,17 @@ def consultar_operacional(
         mes = mes_texto(n)
         grupo = por_mes.get(mes, novo_grupo())
 
+        acumulado += grupo["diferenca_centavos"]
+        comparaveis_acumulados += grupo["comparaveis"]
+
         meses.append({
             "competencia": mes,
             **finalizar_grupo(grupo),
+            "economia_acumulada_centavos": (
+                acumulado
+                if comparaveis_acumulados
+                else None
+            ),
         })
 
     return {

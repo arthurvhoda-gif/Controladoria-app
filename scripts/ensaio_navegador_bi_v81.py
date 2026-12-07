@@ -125,6 +125,8 @@ def preparar_banco():
     import models
     import auth_utils
 
+    import bi_orcamentos_v814
+
     from bi_v81 import (
         BIBase,
         BIVersao,
@@ -173,6 +175,53 @@ def preparar_banco():
                 email=email,
                 senha=auth_utils.hash_password(SENHA),
                 perfil=perfil,
+            ))
+
+        # FORNECEDORES_FICTICIOS_V813
+
+        from datetime import date, datetime, timezone
+        from uuid import uuid4
+
+        db.add(models.Condominio(
+            id=901,
+            nome="Condominio Demonstracao",
+        ))
+
+        db.flush()
+
+        hoje = date.today()
+
+        for sid, fornecedor, aprovado, realizado, pago in (
+            (901, "Fornecedor Alfa Ensaio", 1000, 800, 70000),
+            (902, "Fornecedor Beta Ensaio", 1500, 1600, 120000),
+        ):
+            db.add(models.Solicitacao(
+                id=sid,
+                numero=f"DEMO-{sid}",
+                condominio="Condominio Demonstracao",
+                condominio_id=901,
+                categoria="Manutencao",
+                fornecedor=fornecedor,
+                descricao="Compra ficticia para homologacao",
+                solicitante="Ensaio",
+                status="Finalizada",
+                valor_aprovado=aprovado,
+                valor_realizado=realizado,
+                data=hoje.isoformat(),
+            ))
+
+            db.flush()
+
+            db.add(models.FinanceiroLancamento(
+                id=sid,
+                solicitacao_id=sid,
+                tipo="pagamento",
+                valor_centavos=pago,
+                data_pagamento=hoje,
+                chave_operacao=str(uuid4()),
+                autor_nome="Ensaio",
+                observacao="Pagamento ficticio",
+                criado_em=datetime.now(timezone.utc),
             ))
 
         db.add(BIVersao(
@@ -270,6 +319,18 @@ def abrir_bi(pagina):
     expect(
         kpi(pagina, "Despesas classificadas")
     ).to_be_visible(timeout=30000)
+
+
+def abrir_area(pagina, nome):
+    botao = pagina.locator(".bi-navegacao").get_by_role(
+        "button", name=nome, exact=True
+    )
+
+    botao.click()
+
+    expect(botao).to_have_attribute(
+        "aria-pressed", "true"
+    )
 
 
 def conferir_excel(arquivo, quantidade, total):
@@ -394,7 +455,34 @@ def testar_desktop(browser, api, site, dados, pasta):
             pagina.locator(
                 ".bi-ranking"
             ).first.locator("button")
+        ).to_have_count(
+            min(5, len(dados["condominios"]))
+        )
+
+        primeiro_ranking = pagina.locator(
+            ".bi-columns .bi-panel"
+        ).first
+
+        primeiro_ranking.get_by_role(
+            "button", name="Ver todos", exact=True
+        ).click()
+
+        expect(
+            primeiro_ranking.locator(
+                ".bi-ranking button"
+            )
         ).to_have_count(len(dados["condominios"]))
+
+        primeiro_ranking.get_by_role(
+            "button", name="Mostrar menos",
+            exact=True
+        ).click()
+
+        expect(
+            primeiro_ranking.locator(
+                ".bi-ranking button"
+            )
+        ).to_have_count(5)
 
         print(
             "OK 2/8: Graficos e ranking renderizados.",
@@ -431,6 +519,15 @@ def testar_desktop(browser, api, site, dados, pasta):
             flush=True,
         )
 
+        abrir_area(pagina, "Despesas")
+
+        expect(
+            pagina.get_by_role(
+                "heading",
+                name="Detalhamento dos lançamentos",
+            )
+        ).to_be_visible()
+
         pagina.get_by_role(
             "button", name="Próxima", exact=True
         ).click()
@@ -455,6 +552,12 @@ def testar_desktop(browser, api, site, dados, pasta):
             "OK 4/8: Paginacao real dos lancamentos.",
             flush=True,
         )
+
+        abrir_area(pagina, "Visão geral")
+
+        expect(
+            kpi(pagina, "Despesas classificadas")
+        ).to_have_text(moeda(total_max))
 
         pagina.get_by_label(
             "Competência inicial"
@@ -509,6 +612,76 @@ def testar_desktop(browser, api, site, dados, pasta):
             flush=True,
         )
 
+        abrir_area(pagina, "Despesas")
+
+        busca = pagina.get_by_label(
+            "Pesquisar lançamentos", exact=True
+        )
+
+        busca.fill("Max Living")
+
+        extrato = pagina.locator(".bi-panel").filter(
+            has=pagina.get_by_role(
+                "heading",
+                name="Detalhamento dos lançamentos",
+                exact=True,
+            )
+        )
+
+        expect(
+            extrato.locator("tbody tr")
+        ).to_have_count(50)
+
+        pagina.get_by_label(
+            "Ordenar lançamentos"
+        ).select_option("valor-desc")
+
+        maior = max(
+            r["valor_centavos"]
+            for r in registros
+            if r["condominio"] == "max living"
+        )
+
+        expect(
+            extrato.locator("tbody tr")
+            .first.locator(".bi-money")
+        ).to_have_text(moeda(maior))
+
+        pagina.get_by_role(
+            "button",
+            name="Próxima",
+            exact=True,
+        ).click()
+
+        expect(
+            extrato.locator(".bi-pagination span")
+        ).to_contain_text("Página 2")
+
+        busca.fill("ZZZZ_SEM_RESULTADO_813")
+
+        expect(
+            extrato.locator("tbody")
+        ).to_contain_text(
+            "Nenhum lançamento encontrado."
+        )
+
+        pagina.get_by_role(
+            "button",
+            name="Limpar pesquisa",
+            exact=True,
+        ).click()
+
+        expect(
+            extrato.locator("tbody tr")
+        ).to_have_count(50)
+
+        print(
+            "OK V81.3: Pesquisa, ordenacao e paginacao.",
+            flush=True,
+        )
+
+        abrir_area(pagina, "Manutenções")
+
         expect(
             pagina.get_by_role(
                 "heading",
@@ -528,6 +701,383 @@ def testar_desktop(browser, api, site, dados, pasta):
         expect(
             agenda.locator("tbody tr")
         ).to_have_count(len(dados["manutencoes"]))
+
+        linhas = pagina.locator(".bi-agenda-linha")
+
+        expect(linhas).to_have_count(
+            len(dados["manutencoes"])
+        )
+
+        classe = linhas.first.get_attribute("class")
+        tipo = classe.split("bi-prazo-")[-1].strip()
+
+        cartao = pagina.locator(
+            f"button.bi-agenda-card.bi-prazo-{tipo}"
+        )
+
+        quantidade = int(
+            cartao.locator("strong").inner_text()
+        )
+
+        cartao.click()
+
+        expect(cartao).to_have_attribute(
+            "aria-pressed", "true"
+        )
+
+        expect(linhas).to_have_count(quantidade)
+
+        expect(
+            pagina.locator(
+                f".bi-agenda-linha.bi-prazo-{tipo}"
+            )
+        ).to_have_count(quantidade)
+
+        pagina.get_by_label(
+            "Pesquisar manutenções"
+        ).fill("ZZZZ_SEM_RESULTADO_813")
+
+        expect(linhas).to_have_count(0)
+
+        pagina.get_by_role(
+            "button", name="Mostrar todas",
+            exact=True,
+        ).click()
+
+        expect(linhas).to_have_count(
+            len(dados["manutencoes"])
+        )
+
+        pagina.get_by_label(
+            "Ordenar manutenções"
+        ).select_option("distante")
+
+        print(
+            "OK V81.3: Agenda, status, busca e limpeza.",
+            flush=True,
+        )
+
+        abrir_area(
+            pagina, "Compras e pagamentos"
+        )
+
+        expect(
+            kpi(
+                pagina,
+                "Pagamento líquido operacional"
+            )
+        ).to_be_visible()
+
+        expect(
+            kpi(pagina, "Pagamento líquido operacional")
+        ).to_have_text(moeda(190000))
+
+        expect(
+            kpi(
+                pagina,
+                "Diferença entre aprovado e realizado"
+            )
+        ).to_have_text(moeda(10000))
+
+        fornecedor = pagina.locator(".bi-panel").filter(
+            has=pagina.get_by_role(
+                "heading",
+                name="Análise operacional por fornecedor",
+                exact=True,
+            )
+        )
+
+        expect(
+            fornecedor.locator("tbody tr")
+        ).to_have_count(2)
+
+        fornecedor.get_by_label(
+            "Ordenar: Análise operacional por fornecedor"
+        ).select_option("aprovado")
+
+        expect(
+            fornecedor.locator("tbody tr")
+            .first.locator("td").first
+        ).to_have_text("Fornecedor Beta Ensaio")
+
+        fornecedor.get_by_label(
+            "Pesquisar: Análise operacional por fornecedor"
+        ).fill("alfa")
+
+        expect(
+            fornecedor.locator("tbody tr")
+        ).to_have_count(1)
+
+        expect(
+            fornecedor.locator("tbody")
+        ).to_contain_text("Fornecedor Alfa Ensaio")
+
+        print(
+            "OK V81.3: Compras, pagamentos e fornecedores.",
+            flush=True,
+        )
+
+        economia = pagina.locator(".bi-economia")
+
+        expect(economia).to_be_visible()
+
+        expect(
+            economia.locator(
+                '[data-indicador="liquida"] strong'
+            )
+        ).to_have_text(moeda(10000))
+
+        expect(
+            economia.locator(
+                '[data-indicador="bruta"] strong'
+            )
+        ).to_have_text(moeda(20000))
+
+        expect(
+            economia.locator(
+                '[data-indicador="excesso"] strong'
+            )
+        ).to_have_text(moeda(10000))
+
+        expect(
+            economia.locator(
+                '[data-indicador="aprovado"] strong'
+            )
+        ).to_have_text(moeda(250000))
+
+        expect(
+            economia.locator(
+                '[data-indicador="realizado"] strong'
+            )
+        ).to_have_text(moeda(240000))
+
+        expect(
+            economia.locator(
+                '[data-indicador="liquida"] small'
+            )
+        ).to_contain_text("4,00%")
+
+        economia.get_by_label(
+            "Agrupar resultados das compras"
+        ).select_option("fornecedor")
+
+        alfa = economia.locator("tbody tr").filter(
+            has_text="Fornecedor Alfa Ensaio"
+        )
+
+        beta = economia.locator("tbody tr").filter(
+            has_text="Fornecedor Beta Ensaio"
+        )
+
+        expect(alfa).to_have_count(1)
+        expect(beta).to_have_count(1)
+
+        expect(
+            alfa.locator("td").nth(6)
+        ).to_have_attribute("data-tom", "positivo")
+
+        expect(
+            beta.locator("td").nth(6)
+        ).to_have_attribute("data-tom", "negativo")
+
+        economia.get_by_label(
+            "Pesquisar resultados das compras"
+        ).fill("beta")
+
+        expect(
+            economia.locator("tbody tr")
+        ).to_have_count(1)
+
+        expect(
+            economia.locator("tbody")
+        ).to_contain_text("Fornecedor Beta Ensaio")
+
+        economia.get_by_role(
+            "button", name="Limpar", exact=True
+        ).click()
+
+        expect(
+            economia.get_by_label(
+                "Agrupar resultados das compras"
+            )
+        ).to_have_value("condominio")
+
+        print(
+            "OK V81.4: Economia, percentual, cores e agrupamentos.",
+            flush=True,
+        )
+
+        abrir_area(pagina, "Controle orçamentário")
+
+        referencia = dados["despesas"][0]
+
+        pagina.get_by_label(
+            "Ano do orçamento", exact=True
+        ).select_option(
+            referencia["competencia"][:4]
+        )
+
+        pagina.get_by_label(
+            "Condomínio do orçamento", exact=True
+        ).select_option(
+            referencia["condominio"]
+        )
+
+        pagina.get_by_label(
+            "Mês do orçamento", exact=True
+        ).select_option(
+            str(int(referencia["competencia"][5:7]))
+        )
+
+        revisao = pagina.locator(
+            "[data-orcamento-revisao]"
+        )
+
+        expect(revisao).to_have_text(
+            "Orçamento ainda não cadastrado"
+        )
+
+        campo = pagina.locator(
+            ".bi-orcamento-editor input"
+        ).first
+
+        expect(campo).to_be_visible()
+
+        campo.fill("1000,00")
+
+        pagina.get_by_role(
+            "button",
+            name="Salvar orçamento",
+            exact=True,
+        ).click()
+
+        expect(revisao).to_have_text(
+            "Revisão 1"
+        )
+
+        expect(campo).to_have_value(
+            "1000,00"
+        )
+
+        expect(
+            pagina.locator("[data-meses-orcados]")
+        ).to_have_text("1")
+
+        pagina.get_by_label(
+            "Replicar orçamento"
+        ).select_option("ano")
+
+        pagina.once(
+            "dialog",
+            lambda dialog: dialog.accept(),
+        )
+
+        pagina.get_by_role(
+            "button",
+            name="Salvar orçamento",
+            exact=True,
+        ).click()
+
+        expect(
+            pagina.locator("[data-meses-orcados]")
+        ).to_have_text("12")
+
+        pagina.get_by_label(
+            "Visualização do orçamento"
+        ).select_option("anual")
+
+        expect(
+            pagina.locator(
+                ".bi-orcamento-comparacao tbody tr"
+            )
+        ).to_have_count(12)
+
+        pagina.get_by_label(
+            "Visualização do orçamento"
+        ).select_option("mensal")
+
+        expect(campo).to_have_value(
+            "1000,00"
+        )
+
+        campo.fill("1250,00")
+
+        pagina.get_by_role(
+            "button",
+            name="Salvar orçamento",
+            exact=True,
+        ).click()
+
+        expect(revisao).to_have_text(
+            "Revisão 2"
+        )
+
+        pagina.get_by_role(
+            "button",
+            name="Histórico de revisões",
+            exact=True,
+        ).click()
+
+        historico_orcamento = pagina.locator(
+            ".bi-orcamento-historico"
+        )
+
+        expect(
+            historico_orcamento.locator("details")
+        ).to_have_count(2)
+
+        expect(
+            historico_orcamento.locator("summary").first
+        ).to_contain_text("Revisão 2")
+
+        print(
+            "OK V81.4: Cadastro, replicacao, visao anual e historico.",
+            flush=True,
+        )
+
+        abrir_area(pagina, "Compras e pagamentos")
+
+
+
+        expect(
+            kpi(pagina, "Despesas classificadas")
+        ).to_have_count(0)
+
+        expect(
+            pagina.locator(".bi-error")
+        ).to_have_count(0)
+
+        abrir_area(pagina, "Visão geral")
+
+        expect(
+            kpi(pagina, "Despesas classificadas")
+        ).to_have_text(moeda(total))
+
+        qualidade = pagina.locator(
+            "details.bi-quality"
+        )
+
+        expect(
+            qualidade.locator("summary")
+        ).to_be_visible()
+
+        exigir(
+            qualidade.get_attribute("open") is None,
+            "QUALIDADE_DEVERIA_INICIAR_RECOLHIDA"
+        )
+
+        qualidade.locator("summary").click()
+
+        expect(
+            kpi(pagina, "Sem classificação")
+        ).to_be_visible()
+
+        qualidade.locator("summary").click()
+
+        print(
+            "OK INTERFACE: Navegacao e detalhes expansivos.",
+            flush=True,
+        )
 
         exigir(not erros, "ERRO_JAVASCRIPT")
 
@@ -709,7 +1259,7 @@ def main():
 
                 with sync_playwright() as p:
                     browser = p.chromium.launch(
-                        headless=True
+                        headless="--previa" not in sys.argv
                     )
 
                     try:
@@ -722,6 +1272,65 @@ def main():
                             browser, api, site,
                             dados,
                         )
+
+                        if "--previa" in sys.argv:
+                            contexto, externos = contexto_seguro(
+                                browser, api, site
+                            )
+
+                            with contexto:
+                                pagina = contexto.new_page()
+
+                                login(
+                                    pagina, "Controladoria", site
+                                )
+
+                                abrir_bi(pagina)
+
+                                print()
+                                print("PREVIA VISUAL V81.4 ABERTA")
+                                print("Ambiente local e isolado.")
+                                print("Explore as cinco areas.")
+                                print("Nenhuma alteracao na producao.")
+                                print()
+
+                                import threading
+
+                                finalizar = threading.Event()
+
+                                def aguardar_encerramento():
+                                    try:
+                                        input(
+                                            "Pressione ENTER para fechar a previa: "
+                                        )
+                                    except EOFError:
+                                        pass
+                                    finally:
+                                        finalizar.set()
+
+                                threading.Thread(
+                                    target=aguardar_encerramento,
+                                    daemon=True,
+                                ).start()
+
+                                while not finalizar.is_set():
+                                    if pagina.is_closed():
+                                        break
+
+                                    try:
+                                        pagina.wait_for_timeout(100)
+                                    except Exception as e:
+                                        if (
+                                            pagina.is_closed()
+                                            or "Target page, context or browser has been closed" in str(e)
+                                        ):
+                                            break
+                                        raise
+
+                                exigir(
+                                    not externos,
+                                    "REDE_EXTERNA_PREVIA"
+                                )
 
                     finally:
                         browser.close()
