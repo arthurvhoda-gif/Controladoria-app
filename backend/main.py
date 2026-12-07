@@ -52,6 +52,7 @@ import push_automatico
 from financeiro_api import router as financeiro_router
 from bi_v81 import router as bi_router
 import bi_operacional_v81
+import bi_orcamentos_v814
 
 # Cria todas as tabelas caso ainda não existam
 models.Base.metadata.create_all(bind=engine)
@@ -79,7 +80,11 @@ def _permissao_rota(method: str, path: str, perfil: str) -> bool:
         '/bi/lancamentos',
         '/bi/manutencoes',
         '/bi/operacional',
+        '/bi/orcamentos',
+        '/bi/orcamentos/historico',
     ):
+        return gestor
+    if path == '/bi/orcamentos' and method == 'POST':
         return gestor
     if path in ('/express/catalogos', '/express/inicializacao') and method == 'GET':
         return gestor or solicitante

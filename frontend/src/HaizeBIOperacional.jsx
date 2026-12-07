@@ -1,9 +1,28 @@
 
 import { useEffect, useState } from 'react'
+import HaizeBIEconomia from './HaizeBIEconomia'
 import {
   ResponsiveContainer, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend,
 } from 'recharts'
+
+
+function normalizarBusca(valor) {
+  return String(valor ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('pt-BR')
+    .trim()
+}
+
+function correspondeBusca(busca, ...campos) {
+  const texto = normalizarBusca(campos.join(' '))
+
+  return normalizarBusca(busca)
+    .split(/\s+/)
+    .every(termo => texto.includes(termo))
+}
+
 
 const inicial = {
   inicio: '',
@@ -22,9 +41,11 @@ const moeda = v => v == null
 
 const mes = v => v.slice(5, 7) + '/' + v.slice(0, 4)
 
-function Cartao({ titulo, valor, legenda }) {
+function Cartao({
+  titulo, valor, legenda, tom = 'azul',
+}) {
   return (
-    <article className="bi-kpi">
+    <article className={`bi-kpi bi-tom-${tom}`}>
       <span>{titulo}</span>
       <strong>{valor}</strong>
       <small>{legenda}</small>
@@ -33,13 +54,90 @@ function Cartao({ titulo, valor, legenda }) {
 }
 
 function Tabela({ titulo, itens, selecionar }) {
-  const ordenados = [...itens].sort(
-    (a, b) => b.pagamentos_centavos - a.pagamentos_centavos
-  )
+  const [expandido, setExpandido] = useState(false)
+  const [busca, setBusca] = useState('')
+  const [ordem, setOrdem] = useState('pagamentos')
+
+  const ordenados = itens.filter(r =>
+    correspondeBusca(busca, r.nome)
+  ).sort((a, b) => {
+    switch (ordem) {
+      case 'nome':
+        return String(a.nome).localeCompare(
+          String(b.nome), 'pt-BR'
+        )
+
+      case 'solicitacoes':
+        return b.solicitacoes - a.solicitacoes
+
+      case 'aprovado':
+        return b.aprovado_centavos - a.aprovado_centavos
+
+      case 'realizado':
+        return b.realizado_centavos - a.realizado_centavos
+
+      case 'liquido':
+        return b.pago_liquido_centavos - a.pago_liquido_centavos
+
+      default:
+        return b.pagamentos_centavos - a.pagamentos_centavos
+    }
+  })
 
   return (
     <section className="bi-panel">
       <h3>{titulo}</h3>
+
+      <div className="bi-lista-toolbar">
+        <label className="bi-busca">
+          Pesquisar
+          <input
+            type="search"
+            aria-label={`Pesquisar: ${titulo}`}
+            placeholder="Digite um nome..."
+            value={busca}
+            onChange={e => {
+              setBusca(e.target.value)
+              setExpandido(false)
+            }}
+          />
+        </label>
+
+        <label>
+          Ordenar por
+          <select
+            aria-label={`Ordenar: ${titulo}`}
+            value={ordem}
+            onChange={e => {
+              setOrdem(e.target.value)
+              setExpandido(false)
+            }}
+          >
+            <option value="pagamentos">Maior pagamento</option>
+            <option value="liquido">Maior pagamento líquido</option>
+            <option value="aprovado">Maior valor aprovado</option>
+            <option value="realizado">Maior valor realizado</option>
+            <option value="solicitacoes">Mais solicitações</option>
+            <option value="nome">Nome A–Z</option>
+          </select>
+        </label>
+
+        <button
+          type="button"
+          className="bi-secondary"
+          onClick={() => {
+            setBusca('')
+            setOrdem('pagamentos')
+            setExpandido(false)
+          }}
+        >
+          Limpar
+        </button>
+      </div>
+
+      <p className="bi-lista-contagem" aria-live="polite">
+        {ordenados.length} de {itens.length} registros
+      </p>
 
       <div className="bi-table-wrap">
         <table>
@@ -56,7 +154,7 @@ function Tabela({ titulo, itens, selecionar }) {
           </thead>
 
           <tbody>
-            {ordenados.map(r => (
+            {(expandido ? ordenados : ordenados.slice(0, 8)).map(r => (
               <tr key={r.chave}>
                 <td>
                   <button
@@ -77,10 +175,17 @@ function Tabela({ titulo, itens, selecionar }) {
                 <td className="bi-money">
                   {moeda(r.pagamentos_centavos)}
                 </td>
-                <td className="bi-money">
+                <td className={`bi-money bi-tom-${
+                  r.estornos_centavos > 0 ? 'aviso' : 'neutro'
+                }`}>
                   {moeda(r.estornos_centavos)}
                 </td>
-                <td className="bi-money">
+                <td className={`bi-money bi-tom-${
+                  r.pago_liquido_centavos < 0
+                    ? 'negativo'
+                    : r.pago_liquido_centavos > 0
+                      ? 'azul' : 'neutro'
+                }`}>
                   {moeda(r.pago_liquido_centavos)}
                 </td>
               </tr>
@@ -89,13 +194,28 @@ function Tabela({ titulo, itens, selecionar }) {
             {!ordenados.length && (
               <tr>
                 <td colSpan={7}>
-                  Nenhuma operação no recorte.
+                  {itens.length
+                    ? 'Nenhum resultado para a pesquisa.'
+                    : 'Nenhuma operação no recorte.'}
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {ordenados.length > 8 && (
+        <button
+          type="button"
+          className="bi-expandir"
+          aria-expanded={expandido}
+          onClick={() => setExpandido(v => !v)}
+        >
+          {expandido
+            ? 'Mostrar menos'
+            : `Ver todos (${ordenados.length})`}
+        </button>
+      )}
     </section>
   )
 }
@@ -201,7 +321,7 @@ export default function HaizeBIOperacional({
 
   return (
     <section
-      className="haize-bi"
+      className="haize-bi bi-operacional"
       aria-label="Visão financeira operacional"
     >
       <header className="bi-hero">
@@ -310,7 +430,7 @@ export default function HaizeBIOperacional({
           </label>
 
           <button type="submit" className="bi-primary">
-            Aplicar recorte operacional
+            Aplicar filtros
           </button>
 
           <button
@@ -318,7 +438,7 @@ export default function HaizeBIOperacional({
             className="bi-secondary"
             onClick={() => aplicar(inicial)}
           >
-            Limpar recorte operacional
+            Limpar filtros
           </button>
         </form>
 
@@ -369,6 +489,8 @@ export default function HaizeBIOperacional({
 
           <Cartao
             titulo="Estornos registrados"
+            tom={i.estornos_centavos > 0
+              ? 'aviso' : 'neutro'}
             valor={moeda(i.estornos_centavos)}
             legenda={`${i.estornos} estornos no período`}
           />
@@ -381,12 +503,21 @@ export default function HaizeBIOperacional({
 
           <Cartao
             titulo="Diferença entre aprovado e realizado"
+            tom={
+              !i.comparaveis || i.diferenca_centavos === 0
+                ? 'neutro'
+                : i.diferenca_centavos > 0
+                  ? 'positivo'
+                  : 'negativo'
+            }
             valor={moeda(i.comparaveis
               ? i.diferenca_centavos
               : null)}
             legenda={`${i.comparaveis} compras finalizadas comparáveis`}
           />
         </div>
+
+        <HaizeBIEconomia dados={dados} />
 
         <section className="bi-panel">
           <h3>Evolução dos desembolsos operacionais</h3>
@@ -423,14 +554,16 @@ export default function HaizeBIOperacional({
                 <Bar
                   dataKey="pagamentos_centavos"
                   name="Pagamentos"
-                  fill="#315f9b"
+                  fill="#0f9488"
+                  radius={[5, 5, 0, 0]}
                   isAnimationActive={false}
                 />
 
                 <Bar
                   dataKey="estornos_centavos"
                   name="Estornos"
-                  fill="#b45309"
+                  fill="#d49a32"
+                  radius={[5, 5, 0, 0]}
                   isAnimationActive={false}
                 />
               </BarChart>

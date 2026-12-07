@@ -1,3 +1,4 @@
+import HaizeBIOrcamentos from './HaizeBIOrcamentos'
 
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -37,6 +38,113 @@ const dataBR = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '')
 const mesBR = v => v
   ? v.slice(5, 7) + '/' + v.slice(0, 4)
   : '—'
+
+
+function diaManutencao(valor) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(valor || '')) {
+    return null
+  }
+
+  const data = new Date(`${valor}T00:00:00Z`)
+
+  if (
+    Number.isNaN(data.getTime())
+    || data.toISOString().slice(0, 10) !== valor
+  ) {
+    return null
+  }
+
+  return data.getTime() / 86400000
+}
+
+function hojeManutencao() {
+  const partes = new Intl.DateTimeFormat(
+    'pt-BR',
+    {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }
+  ).formatToParts(new Date())
+
+  const valores = Object.fromEntries(
+    partes.map(p => [p.type, p.value])
+  )
+
+  return diaManutencao(
+    `${valores.year}-${valores.month}-${valores.day}`
+  )
+}
+
+function statusManutencao(proxima, hoje) {
+  const dia = diaManutencao(proxima)
+
+  if (dia == null || hoje == null) {
+    return {
+      tipo: 'sem-data',
+      rotulo: 'Sem data válida',
+      prioridade: 3,
+      dias: null,
+      detalhe: 'Prazo não informado',
+    }
+  }
+
+  const dias = dia - hoje
+
+  if (dias < 0) {
+    return {
+      tipo: 'vencido',
+      rotulo: 'Vencido',
+      prioridade: 0,
+      dias,
+      detalhe: Math.abs(dias) === 1
+        ? '1 dia de atraso'
+        : `${Math.abs(dias)} dias de atraso`,
+    }
+  }
+
+  if (dias <= 30) {
+    return {
+      tipo: 'atencao',
+      rotulo: 'A vencer',
+      prioridade: 1,
+      dias,
+      detalhe: dias === 0
+        ? 'Vence hoje'
+        : dias === 1
+          ? 'Vence amanhã'
+          : `Faltam ${dias} dias`,
+    }
+  }
+
+  return {
+    tipo: 'em-dia',
+    rotulo: 'Em dia',
+    prioridade: 2,
+    dias,
+    detalhe: `Faltam ${dias} dias`,
+  }
+}
+
+
+
+function normalizarBusca(valor) {
+  return String(valor ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('pt-BR')
+    .trim()
+}
+
+function correspondeBusca(busca, ...campos) {
+  const texto = normalizarBusca(campos.join(' '))
+
+  return normalizarBusca(busca)
+    .split(/\s+/)
+    .every(termo => texto.includes(termo))
+}
+
 
 function parametros(obj) {
   const p = new URLSearchParams()
@@ -87,11 +195,84 @@ async function consultar(
   return res.json()
 }
 
+async function consultarExtratoCompleto(
+  apiUrl, token, query, signal
+) {
+  const itens = []
+  const chaves = new Set()
+  let total = null
+  let pagina = 1
+
+  do {
+    const parametros = new URLSearchParams(query)
+
+    parametros.set('pagina', String(pagina))
+    parametros.set('limite', '200')
+
+    const lote = await consultar(
+      apiUrl, token, 'lancamentos',
+      parametros.toString(), signal
+    )
+
+    if (
+      !Number.isSafeInteger(lote.total)
+      || lote.total < 0
+      || lote.total > 50000
+      || !Array.isArray(lote.itens)
+    ) {
+      throw new Error('Extrato financeiro inválido.')
+    }
+
+    if (total === null) total = lote.total
+
+    if (
+      total !== lote.total
+      || lote.pagina !== pagina
+    ) {
+      throw new Error('A base mudou durante a consulta.')
+    }
+
+    const esperado = Math.min(
+      200, total - itens.length
+    )
+
+    if (lote.itens.length !== esperado) {
+      throw new Error('Extrato financeiro incompleto.')
+    }
+
+    for (const item of lote.itens) {
+      const chave = `${item.condominio}:${item.id_origem}`
+
+      if (chaves.has(chave)) {
+        throw new Error('Duplicidade na consulta do extrato.')
+      }
+
+      chaves.add(chave)
+      itens.push(item)
+    }
+
+    pagina += 1
+
+  } while (itens.length < total)
+
+  return { total, itens }
+}
+
+function tomSinal(valor) {
+  if (valor == null || !Number.isFinite(valor)) {
+    return 'neutro'
+  }
+
+  if (valor < 0) return 'negativo'
+  if (valor > 0) return 'azul'
+  return 'neutro'
+}
+
 function Cartao({
-  titulo, valor, descricao, destaque,
+  titulo, valor, descricao, destaque, tom = 'azul',
 }) {
   return (
-    <article className={`bi-kpi ${destaque ? 'bi-destaque' : ''}`}>
+    <article className={`bi-kpi bi-tom-${tom} ${destaque ? 'bi-destaque' : ''}`}>
       <span>{titulo}</span>
       <strong>{valor}</strong>
       <small>{descricao}</small>
@@ -102,6 +283,7 @@ function Cartao({
 function Ranking({
   itens, titulo, selecionar, bloqueado,
 }) {
+  const [expandido, setExpandido] = useState(false)
   const ordenados = [...itens].sort(
     (a, b) => (b.total_centavos ?? -Infinity)
       - (a.total_centavos ?? -Infinity)
@@ -127,7 +309,7 @@ function Ranking({
       )}
 
       <div className="bi-ranking">
-        {ordenados.map(item => (
+        {(expandido ? ordenados : ordenados.slice(0, 5)).map(item => (
           <button
             key={item.chave}
             type="button"
@@ -136,10 +318,12 @@ function Ranking({
           >
             <div className="bi-ranking-top">
               <span>{item.nome}</span>
-              <strong>{moeda(item.total_centavos)}</strong>
+              <strong className={`bi-valor bi-tom-${tomSinal(item.total_centavos)}`}>
+                {moeda(item.total_centavos)}
+              </strong>
             </div>
 
-            <div className="bi-track">
+            <div className="bi-track" aria-hidden="true">
               <div
                 className={
                   item.total_centavos < 0
@@ -160,15 +344,32 @@ function Ranking({
           </button>
         ))}
       </div>
+
+      {ordenados.length > 5 && (
+        <button
+          type="button"
+          className="bi-expandir"
+          onClick={() => setExpandido(v => !v)}
+        >
+          {expandido ? 'Mostrar menos' : 'Ver todos'}
+        </button>
+      )}
     </section>
   )
 }
 
 export default function HaizeBI({ apiUrl, token }) {
+  const [aba, setAba] = useState('geral')
+  const [filtroPrazo, setFiltroPrazo] = useState('todos')
   const [rascunho, setRascunho] = useState(vazio)
   const [filtros, setFiltros] = useState(vazio)
   const [atualizacao, setAtualizacao] = useState(0)
   const [pagina, setPagina] = useState(1)
+
+  const [buscaLancamentos, setBuscaLancamentos] = useState('')
+  const [ordemLancamentos, setOrdemLancamentos] = useState('data-desc')
+  const [buscaAgenda, setBuscaAgenda] = useState('')
+  const [ordemAgenda, setOrdemAgenda] = useState('urgencia')
 
   const [consultaPainel, setConsultaPainel] = useState(null)
   const [consultaDetalhes, setConsultaDetalhes] = useState(null)
@@ -195,8 +396,6 @@ export default function HaizeBI({ apiUrl, token }) {
 
   const queryDetalhes = parametros({
     ...(painel?.filtros || {}),
-    pagina,
-    limite: 50,
     versao_base: versao,
   })
 
@@ -240,12 +439,12 @@ export default function HaizeBI({ apiUrl, token }) {
   }, [apiUrl, token, query, chave])
 
   useEffect(() => {
-    if (!versao) return
+    if (!versao || aba !== 'despesas') return
 
     const controller = new AbortController()
 
-    consultar(
-      apiUrl, token, 'lancamentos',
+    consultarExtratoCompleto(
+      apiUrl, token,
       queryDetalhes, controller.signal
     ).then(dados => {
       if (!controller.signal.aborted) {
@@ -266,7 +465,7 @@ export default function HaizeBI({ apiUrl, token }) {
     return () => controller.abort()
   }, [
     apiUrl, token, versao,
-    queryDetalhes, chaveDetalhes,
+    queryDetalhes, chaveDetalhes, aba,
   ])
 
   useEffect(() => {
@@ -608,22 +807,144 @@ export default function HaizeBI({ apiUrl, token }) {
       )
     : []
 
-  const quantidadePaginas = Math.max(
-    1,
-    Math.ceil((detalhes?.dados?.total || 0) / 50)
+  const linhasLancamentos = (
+    detalhes?.dados?.itens || []
+  ).filter(r =>
+    correspondeBusca(
+      buscaLancamentos,
+      r.descricao,
+      r.categoria,
+      nomes[r.condominio] || r.condominio,
+      dataBR(r.data)
+    )
   )
 
+  const compararTexto = (a, b) =>
+    String(a ?? '').localeCompare(
+      String(b ?? ''),
+      'pt-BR',
+      { sensitivity: 'base', numeric: true }
+    )
+
+  if (ordemLancamentos !== 'data-desc') {
+    linhasLancamentos.sort((a, b) => {
+      switch (ordemLancamentos) {
+        case 'data-asc':
+          return compararTexto(a.data, b.data)
+
+        case 'valor-desc':
+          return b.valor_centavos - a.valor_centavos
+
+        case 'valor-asc':
+          return a.valor_centavos - b.valor_centavos
+
+        case 'descricao':
+          return compararTexto(a.descricao, b.descricao)
+
+        case 'categoria':
+          return compararTexto(a.categoria, b.categoria)
+
+        case 'condominio':
+          return compararTexto(
+            nomes[a.condominio] || a.condominio,
+            nomes[b.condominio] || b.condominio
+          )
+
+        default:
+          return 0
+      }
+    })
+  }
+
+  const quantidadePaginas = Math.max(
+    1,
+    Math.ceil(linhasLancamentos.length / 50)
+  )
+
+  const lancamentosVisiveis = linhasLancamentos.slice(
+    (pagina - 1) * 50,
+    pagina * 50
+  )
+
+  const hojeAgenda = hojeManutencao()
+
+  const manutencoes = (agenda?.dados?.itens || [])
+    .map(a => ({
+      ...a,
+      status: statusManutencao(a.proxima, hojeAgenda),
+    }))
+    .sort((a, b) =>
+      a.status.prioridade - b.status.prioridade
+      || (a.status.dias ?? Infinity)
+        - (b.status.dias ?? Infinity)
+    )
+
+  const resumoManutencoes = {
+    'em-dia': 0,
+    'atencao': 0,
+    'vencido': 0,
+    'sem-data': 0,
+  }
+
+  manutencoes.forEach(a => {
+    resumoManutencoes[a.status.tipo] += 1
+  })
+
+  const manutencoesVisiveis = manutencoes.filter(a =>
+    (
+      filtroPrazo === 'todos'
+      || a.status.tipo === filtroPrazo
+    )
+    && correspondeBusca(
+      buscaAgenda,
+      a.nome,
+      nomes[a.condominio] || a.condominio,
+      a.status.rotulo,
+      dataBR(a.proxima)
+    )
+  )
+
+  if (ordemAgenda !== 'urgencia') {
+    manutencoesVisiveis.sort((a, b) => {
+      if (ordemAgenda === 'nome') {
+        return String(a.nome).localeCompare(
+          String(b.nome), 'pt-BR'
+        )
+      }
+
+      if (ordemAgenda === 'condominio') {
+        return String(
+          nomes[a.condominio] || a.condominio
+        ).localeCompare(
+          String(nomes[b.condominio] || b.condominio),
+          'pt-BR'
+        )
+      }
+
+      if (a.status.dias == null) {
+        return b.status.dias == null ? 0 : 1
+      }
+
+      if (b.status.dias == null) return -1
+
+      return ordemAgenda === 'distante'
+        ? b.status.dias - a.status.dias
+        : a.status.dias - b.status.dias
+    })
+  }
+
+
   return (
-    <div className="haize-bi">
+    <div className="haize-bi bi-v811">
       <header className="bi-hero">
         <span>
-          CONTROLADORIA • BUSINESS INTELLIGENCE
+          CONTROLADORIA
         </span>
 
         <h2>HAIZE BI</h2>
 
         <p>
-          Visão financeira e comparativa dos condomínios.
+          Inteligência financeira condominial
         </p>
 
         {painel && (
@@ -635,6 +956,52 @@ export default function HaizeBI({ apiUrl, token }) {
         )}
       </header>
 
+
+      <nav
+        className="bi-navegacao"
+        aria-label="Áreas do HAIZE BI"
+      >
+        {[
+          ['geral', 'Visão geral'],
+          ['despesas', 'Despesas'],
+          ['operacional', 'Compras e pagamentos'],
+          ['manutencoes', 'Manutenções'],
+        ].map(([id, nome]) => (
+          <button
+            key={id}
+            type="button"
+            className={
+              aba === id ? 'bi-nav-ativa' : ''
+            }
+            aria-pressed={aba === id}
+            disabled={exportando}
+            onClick={() => setAba(id)}
+          >
+            {nome}
+          </button>
+        ))}
+
+        <button
+          type="button"
+          aria-pressed={aba === 'orcamentos'}
+          className="bi-nav-orcamento"
+          onClick={() => setAba('orcamentos')}
+        >
+          Controle orçamentário
+        </button>
+      </nav>
+
+      {aba === 'orcamentos' ? (
+        <HaizeBIOrcamentos
+          apiUrl={apiUrl}
+          token={token}
+        />
+      ) : <>
+
+
+      {aba !== 'operacional' && <>
+
+        {aba !== 'manutencoes' && <>
       <section className="bi-panel">
         <div className="bi-section-top">
           <div>
@@ -758,7 +1125,11 @@ export default function HaizeBI({ apiUrl, token }) {
             type="button"
             className="bi-secondary"
             disabled={exportando}
-            onClick={() => aplicar(vazio)}
+            onClick={() => {
+              setBuscaLancamentos('')
+              setOrdemLancamentos('data-desc')
+              aplicar(vazio)
+            }}
           >
             Últimos 12 meses
           </button>
@@ -779,6 +1150,33 @@ export default function HaizeBI({ apiUrl, token }) {
         )}
       </section>
 
+        </>}
+
+        {aba === 'manutencoes' && <section className="bi-panel">
+          <div className="bi-filters">
+            <label>
+              Condomínio
+              <select
+                aria-label="Condomínio da agenda"
+                value={filtros.condominio || ''}
+                disabled={exportando}
+                onChange={e => aplicar({
+                  ...filtros,
+                  condominio: e.target.value,
+                })}
+              >
+                <option value="">
+                  Todos os condomínios
+                </option>
+                {opcoes.condominios.map(c => (
+                  <option key={c.chave} value={c.chave}>
+                    {c.nome}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </section>}
       {!resultado && (
         <section className="bi-panel" role="status">
           Consultando indicadores financeiros...
@@ -791,10 +1189,15 @@ export default function HaizeBI({ apiUrl, token }) {
         </section>
       )}
 
-      {painel && <>
+
+        {painel && <>
+
+          {aba === 'geral' && <>
+
         <div className="bi-kpis">
           <Cartao
             titulo="Despesas classificadas"
+            tom={tomSinal(total)}
             valor={moeda(total)}
             descricao="Saldo das linhas classificadas"
             destaque
@@ -827,47 +1230,15 @@ export default function HaizeBI({ apiUrl, token }) {
           />
         </div>
 
-        <section className="bi-panel">
-          <h3>Comparativo entre períodos</h3>
 
-          <div className="bi-kpis bi-comparacao">
-            <Cartao
-              titulo="Período anterior"
-              valor={moeda(anterior)}
-              descricao={
-                `${mesBR(painel.periodo_anterior.inicio)} a ${
-                  mesBR(painel.periodo_anterior.fim)
-                }`
-              }
-            />
-
-            <Cartao
-              titulo="Período atual"
-              valor={moeda(total)}
-              descricao={
-                `${mesBR(painel.filtros.inicio)} a ${
-                  mesBR(painel.filtros.fim)
-                }`
-              }
-            />
-
-            <Cartao
-              titulo="Variação nominal"
-              valor={moeda(diferenca)}
-              descricao={
-                variacao == null
-                  ? 'Sem referência percentual válida'
-                  : `${variacao.toFixed(1)}% em relação ao período anterior`
-              }
-            />
-          </div>
-
-          <p className="bi-muted">
-            Variações observadas não comprovam economia.
-            A cobertura dos períodos pode ser diferente.
-          </p>
-        </section>
-
+        <div className="bi-aviso">
+          <strong>Base histórica parcial</strong>
+          <span>
+            Despesas sem classificação não integram o total.
+            A existência de registros não comprova fechamento
+            contábil.
+          </span>
+        </div>
         <section className="bi-panel">
           <h3>Evolução mensal das despesas</h3>
 
@@ -906,7 +1277,8 @@ export default function HaizeBI({ apiUrl, token }) {
                   dataKey="total_centavos"
                   stroke="#2563eb"
                   strokeWidth={3}
-                  dot
+                  dot={{ r: 3, fill: '#2563eb' }}
+                  activeDot={{ r: 6 }}
                   connectNulls={false}
                   isAnimationActive={false}
                 />
@@ -927,7 +1299,9 @@ export default function HaizeBI({ apiUrl, token }) {
                 })}
               >
                 <small>{mesBR(m.competencia)}</small>
-                <strong>{moeda(m.total_centavos)}</strong>
+                <strong className={`bi-valor bi-tom-${tomSinal(m.total_centavos)}`}>
+                  {moeda(m.total_centavos)}
+                </strong>
               </button>
             ))}
           </div>
@@ -949,59 +1323,14 @@ export default function HaizeBI({ apiUrl, token }) {
           />
         </div>
 
-        {categorias.length > 0 && (
-          <section className="bi-panel">
-            <h3>Distribuição financeira por categoria</h3>
-
-            <div style={{
-              height: Math.max(
-                260, categorias.length * 34 + 40
-              ),
-            }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={categorias}
-                  layout="vertical"
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    horizontal={false}
-                  />
-
-                  <XAxis
-                    type="number"
-                    tickFormatter={compacto}
-                  />
-
-                  <YAxis
-                    type="category"
-                    dataKey="nome"
-                    width={130}
-                    tick={{ fontSize: 11 }}
-                  />
-
-                  <Tooltip formatter={v => [
-                    moeda(v), 'Classificado',
-                  ]} />
-
-                  <Bar
-                    dataKey="total_centavos"
-                    fill="#315f9b"
-                    radius={[0, 4, 4, 0]}
-                    isAnimationActive={false}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </section>
-        )}
-
-        <section className="bi-panel bi-quality">
-          <h3>Qualidade e cobertura dos dados</h3>
+        <details className="bi-panel bi-quality">
+          <summary>Qualidade e cobertura dos dados</summary>
 
           <div className="bi-kpis">
             <Cartao
               titulo="Sem classificação"
+              tom={painel.qualidade.nao_classificados > 0
+                ? 'aviso' : 'neutro'}
               valor={numero(
                 painel.qualidade.nao_classificados
               )}
@@ -1018,6 +1347,8 @@ export default function HaizeBI({ apiUrl, token }) {
 
             <Cartao
               titulo="Possíveis duplicidades"
+              tom={painel.qualidade.grupos_candidatos_duplicidade > 0
+                ? 'aviso' : 'neutro'}
               valor={numero(
                 painel.qualidade.grupos_candidatos_duplicidade
               )}
@@ -1051,8 +1382,20 @@ export default function HaizeBI({ apiUrl, token }) {
             {painel.qualidade.datas_futuras_base}
             {' '}datas futuras.
           </p>
-        </section>
+        </details>
 
+          </>}
+
+          {aba === 'despesas' && <>
+
+        <div className="bi-aviso">
+          <strong>Base histórica parcial</strong>
+          <span>
+            Despesas sem classificação não integram o total.
+            A existência de registros não comprova fechamento
+            contábil.
+          </span>
+        </div>
         <section className="bi-panel">
           <h3>Detalhamento dos lançamentos</h3>
 
@@ -1069,9 +1412,64 @@ export default function HaizeBI({ apiUrl, token }) {
           )}
 
           {detalhes?.dados && <>
-            <p className="bi-muted">
+            <div className="bi-lista-toolbar">
+              <label className="bi-busca">
+                Pesquisar lançamentos
+                <input
+                  type="search"
+                  aria-label="Pesquisar lançamentos"
+                  placeholder="Descrição, categoria ou condomínio..."
+                  value={buscaLancamentos}
+                  onChange={e => {
+                    setBuscaLancamentos(e.target.value)
+                    setPagina(1)
+                  }}
+                />
+              </label>
+
+              <label>
+                Ordenar por
+                <select
+                  aria-label="Ordenar lançamentos"
+                  value={ordemLancamentos}
+                  onChange={e => {
+                    setOrdemLancamentos(e.target.value)
+                    setPagina(1)
+                  }}
+                >
+                  <option value="data-desc">Mais recentes</option>
+                  <option value="data-asc">Mais antigos</option>
+                  <option value="valor-desc">Maior valor</option>
+                  <option value="valor-asc">Menor valor</option>
+                  <option value="descricao">Descrição A–Z</option>
+                  <option value="condominio">Condomínio A–Z</option>
+                  <option value="categoria">Categoria A–Z</option>
+                </select>
+              </label>
+
+              <button
+                type="button"
+                className="bi-secondary"
+                onClick={() => {
+                  setBuscaLancamentos('')
+                  setOrdemLancamentos('data-desc')
+                  setPagina(1)
+                }}
+              >
+                Limpar pesquisa
+              </button>
+            </div>
+
+            <p className="bi-lista-contagem" aria-live="polite">
+              {numero(linhasLancamentos.length)}
+              {' de '}
               {numero(detalhes.dados.total)}
-              {' '}lançamentos no filtro.
+              {' lançamentos encontrados'}
+            </p>
+
+            <p className="bi-muted">
+              A pesquisa afeta somente esta lista.
+              Indicadores e Excel consideram o recorte financeiro completo.
             </p>
 
             <div className="bi-table-wrap">
@@ -1087,21 +1485,25 @@ export default function HaizeBI({ apiUrl, token }) {
                 </thead>
 
                 <tbody>
-                  {detalhes.dados.itens.map(r => (
+                  {lancamentosVisiveis.map(r => (
                     <tr key={`${r.condominio}:${r.id_origem}`}>
                       <td>{dataBR(r.data)}</td>
                       <td>
                         {nomes[r.condominio] || r.condominio}
                       </td>
                       <td>{r.descricao}</td>
-                      <td>{r.categoria}</td>
-                      <td className="bi-money">
+                      <td>
+                        <span className="bi-categoria">
+                          {r.categoria}
+                        </span>
+                      </td>
+                      <td className={`bi-money bi-valor bi-tom-${tomSinal(r.valor_centavos)}`}>
                         {moeda(r.valor_centavos)}
                       </td>
                     </tr>
                   ))}
 
-                  {!detalhes.dados.itens.length && (
+                  {!lancamentosVisiveis.length && (
                     <tr>
                       <td colSpan={5}>
                         Nenhum lançamento encontrado.
@@ -1141,6 +1543,165 @@ export default function HaizeBI({ apiUrl, token }) {
         </section>
 
         <section className="bi-panel">
+          <h3>Comparativo entre períodos</h3>
+
+          <div className="bi-kpis bi-comparacao">
+            <Cartao
+              titulo="Período anterior"
+              valor={moeda(anterior)}
+              descricao={
+                `${mesBR(painel.periodo_anterior.inicio)} a ${
+                  mesBR(painel.periodo_anterior.fim)
+                }`
+              }
+            />
+
+            <Cartao
+              titulo="Período atual"
+              valor={moeda(total)}
+              descricao={
+                `${mesBR(painel.filtros.inicio)} a ${
+                  mesBR(painel.filtros.fim)
+                }`
+              }
+            />
+
+            <Cartao
+              titulo="Variação nominal"
+              tom={
+                diferenca == null || diferenca === 0
+                  ? 'neutro'
+                  : diferenca > 0
+                    ? 'negativo'
+                    : 'positivo'
+              }
+              valor={moeda(diferenca)}
+              descricao={
+                variacao == null
+                  ? 'Sem referência percentual válida'
+                  : `${variacao.toFixed(1)}% em relação ao período anterior`
+              }
+            />
+          </div>
+
+          <p className="bi-muted">
+            Variações observadas não comprovam economia.
+            A cobertura dos períodos pode ser diferente.
+          </p>
+        </section>
+
+        {categorias.length > 0 && (
+          <section className="bi-panel">
+            <h3>Distribuição financeira por categoria</h3>
+
+            <div style={{
+              height: Math.max(
+                260, categorias.length * 34 + 40
+              ),
+            }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={categorias}
+                  layout="vertical"
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    horizontal={false}
+                  />
+
+                  <XAxis
+                    type="number"
+                    tickFormatter={compacto}
+                  />
+
+                  <YAxis
+                    type="category"
+                    dataKey="nome"
+                    width={130}
+                    tick={{ fontSize: 11 }}
+                  />
+
+                  <Tooltip formatter={v => [
+                    moeda(v), 'Classificado',
+                  ]} />
+
+                  <Bar
+                    dataKey="total_centavos"
+                    fill="#3978c5"
+                    radius={[0, 4, 4, 0]}
+                    isAnimationActive={false}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
+        )}
+
+        <details className="bi-panel bi-quality">
+          <summary>Qualidade e cobertura dos dados</summary>
+
+          <div className="bi-kpis">
+            <Cartao
+              titulo="Sem classificação"
+              tom={painel.qualidade.nao_classificados > 0
+                ? 'aviso' : 'neutro'}
+              valor={numero(
+                painel.qualidade.nao_classificados
+              )}
+              descricao="Linhas pendentes no recorte"
+            />
+
+            <Cartao
+              titulo="Valores positivos pendentes"
+              valor={moeda(
+                painel.qualidade.nao_classificados_positivos_centavos
+              )}
+              descricao="Não somados ao total classificado"
+            />
+
+            <Cartao
+              titulo="Possíveis duplicidades"
+              tom={painel.qualidade.grupos_candidatos_duplicidade > 0
+                ? 'aviso' : 'neutro'}
+              valor={numero(
+                painel.qualidade.grupos_candidatos_duplicidade
+              )}
+              descricao="Grupos a conferir"
+            />
+
+            <Cartao
+              titulo="Cobertura observada"
+              valor={
+                `${painel.qualidade.meses_com_dados}/${
+                  painel.qualidade.meses_consultados
+                }`
+              }
+              descricao="Meses com registros"
+            />
+          </div>
+
+          <p className="bi-muted">
+            Pendências e duplicidades consideram
+            condomínio e período, mas não categoria.
+            A existência de registros não comprova
+            fechamento mensal.
+          </p>
+
+          <p className="bi-muted">
+            Base completa:
+            {' '}
+            {painel.qualidade.datas_invalidas_base}
+            {' '}datas inválidas e
+            {' '}
+            {painel.qualidade.datas_futuras_base}
+            {' '}datas futuras.
+          </p>
+        </details>
+
+          </>}
+
+          {aba === 'manutencoes' && <>
+        <section className="bi-panel bi-agenda">
           <h3>Agenda de manutenções</h3>
 
           <p className="bi-muted">
@@ -1148,6 +1709,101 @@ export default function HaizeBI({ apiUrl, token }) {
             filtradas por condomínio.
             Independentes do período financeiro.
           </p>
+
+          {agenda?.dados && (
+            <div className="bi-agenda-resumo">
+              {[
+                ['em-dia', 'Em dia'],
+                ['atencao', 'A vencer em até 30 dias'],
+                ['vencido', 'Vencidas'],
+                ['sem-data', 'Sem data válida'],
+              ].map(([tipo, titulo]) => (
+                <button
+                  key={tipo}
+                  type="button"
+                  aria-pressed={filtroPrazo === tipo}
+                  className={
+                    `bi-agenda-card bi-prazo-${tipo} ${
+                      filtroPrazo === tipo
+                        ? 'bi-agenda-selecionado'
+                        : ''
+                    }`
+                  }
+                  onClick={() => setFiltroPrazo(
+                    atual => atual === tipo
+                      ? 'todos' : tipo
+                  )}
+                >
+                  <span>{titulo}</span>
+                  <strong>
+                    {resumoManutencoes[tipo]}
+                  </strong>
+                  <small>
+                    {filtroPrazo === tipo
+                      ? 'Filtro ativo'
+                      : 'Clique para filtrar'}
+                  </small>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {agenda?.dados && (
+            <>
+            <div className="bi-lista-toolbar">
+              <label className="bi-busca">
+                Pesquisar manutenções
+                <input
+                  type="search"
+                  aria-label="Pesquisar manutenções"
+                  placeholder="Manutenção ou condomínio..."
+                  value={buscaAgenda}
+                  onChange={e => setBuscaAgenda(e.target.value)}
+                />
+              </label>
+
+              <label>
+                Ordenar por
+                <select
+                  aria-label="Ordenar manutenções"
+                  value={ordemAgenda}
+                  onChange={e => setOrdemAgenda(e.target.value)}
+                >
+                  <option value="urgencia">Urgência</option>
+                  <option value="proximo">Vencimento mais próximo</option>
+                  <option value="distante">Vencimento mais distante</option>
+                  <option value="nome">Manutenção A–Z</option>
+                  <option value="condominio">Condomínio A–Z</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="bi-agenda-barra">
+              <span aria-live="polite">
+                Exibindo {manutencoesVisiveis.length}
+                {' de '}{manutencoes.length}
+                {' manutenções'}
+              </span>
+
+              <button
+                type="button"
+                className="bi-secondary"
+                disabled={
+                  filtroPrazo === 'todos'
+                  && !buscaAgenda
+                  && ordemAgenda === 'urgencia'
+                }
+                onClick={() => {
+                  setFiltroPrazo('todos')
+                  setBuscaAgenda('')
+                  setOrdemAgenda('urgencia')
+                }}
+              >
+                Mostrar todas
+              </button>
+            </div>
+            </>
+          )}
 
           {!agenda && (
             <p role="status">
@@ -1170,13 +1826,19 @@ export default function HaizeBI({ apiUrl, token }) {
                     <th>Manutenção</th>
                     <th>Periodicidade</th>
                     <th>Última</th>
-                    <th>Próxima</th>
+                    <th>Vencimento</th>
+                    <th>Situação</th>
                   </tr>
                 </thead>
 
                 <tbody>
-                  {agenda.dados.itens.map(a => (
-                    <tr key={`${a.condominio}:${a.linha}`}>
+                  {manutencoesVisiveis.map(a => (
+                    <tr
+                      key={`${a.condominio}:${a.linha}`}
+                      className={
+                        `bi-agenda-linha bi-prazo-${a.status.tipo}`
+                      }
+                    >
                       <td>
                         {nomes[a.condominio] || a.condominio}
                       </td>
@@ -1185,14 +1847,37 @@ export default function HaizeBI({ apiUrl, token }) {
                         {a.periodicidade || 'Não informada'}
                       </td>
                       <td>{dataBR(a.ultima)}</td>
-                      <td>{dataBR(a.proxima)}</td>
+                      <td className="bi-agenda-data">
+                        {dataBR(a.proxima)}
+                      </td>
+
+                      <td>
+                        <div className="bi-agenda-situacao">
+                          <span
+                            className={
+                              `bi-status-prazo bi-prazo-${a.status.tipo}`
+                            }
+                          >
+                            {a.status.rotulo}
+                          </span>
+
+                          <small>
+                            {a.status.detalhe}
+                          </small>
+                        </div>
+                      </td>
                     </tr>
                   ))}
 
-                  {!agenda.dados.itens.length && (
+                  {!manutencoesVisiveis.length && (
                     <tr>
-                      <td colSpan={5}>
-                        Nenhuma manutenção registrada.
+                      <td
+                        colSpan={6}
+                        className="bi-agenda-vazia"
+                      >
+                        {manutencoes.length
+                          ? 'Nenhuma manutenção corresponde aos filtros.'
+                          : 'Nenhuma manutenção registrada.'}
                       </td>
                     </tr>
                   )}
@@ -1202,15 +1887,25 @@ export default function HaizeBI({ apiUrl, token }) {
           )}
         </section>
 
+          </>}
         <footer className="bi-muted">
           HAIZE BI V81 • Fonte: planilhas financeiras.
           Os valores históricos não são somados
           automaticamente aos pagamentos registrados
           no aplicativo.
         </footer>
+
+        </>}
       </>}
 
-      <HaizeBIOperacional apiUrl={apiUrl} token={token} />
+      {aba === 'operacional' && (
+        <HaizeBIOperacional
+          apiUrl={apiUrl}
+          token={token}
+        />
+      )}
+      </>}
+
     </div>
   )
 }
