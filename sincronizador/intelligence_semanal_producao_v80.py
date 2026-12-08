@@ -108,7 +108,7 @@ def credencial_gmail():
 
 def preparar(run, dia):
 
-    from intelligence_envio_producao_v80 import validar_mensagem
+    from intelligence_envio_producao_v85 import validar_mensagem
 
     memoria.processar(run)
 
@@ -305,13 +305,25 @@ def preparar(run, dia):
         + "@gmail.com>"
     )
 
-    msg.set_content("\n".join(linhas) + "\n")
+    arquivo = pasta / "PARECER_INTEGRADO_EMAIL.eml"
 
-    mensagem = msg.as_bytes()
+    # Um ciclo com mensagem legada já materializada mantém os bytes originais.
+    # Ciclos novos usam V85. Não substituir relatórios históricos.
+    exigir(not arquivo.is_symlink(), "PARECER_ARQUIVO_SIMBOLICO")
+    legado = (
+        arquivo.is_file()
+        and BytesParser(policy=policy.default).parsebytes(
+            arquivo.read_bytes()
+        ).get_content_type() == "text/plain"
+    )
+    if legado:
+        msg.set_content("\n".join(linhas) + "\n")
+        mensagem = msg.as_bytes()
+    else:
+        from relatorios_v85.montador import montar
+        mensagem = montar(msg, doc, mem, dia, run)
 
     validar_mensagem(dia, run, mensagem)
-
-    arquivo = pasta / "PARECER_INTEGRADO_EMAIL.eml"
 
     exigir(
         not arquivo.is_symlink(),
@@ -332,7 +344,7 @@ def preparar(run, dia):
 
 def validar_sem_envio(run):
 
-    from intelligence_envio_producao_v80 import (
+    from intelligence_envio_producao_v85 import (
         enviar_uma_vez_real,
         validar_mensagem
     )
@@ -443,7 +455,7 @@ def conferir_agendamento_anterior(dia):
 
 def executar_semanal():
 
-    from intelligence_envio_producao_v80 import (
+    from intelligence_envio_producao_v85 import (
         enviar_uma_vez_real,
         enviar_gmail_real
     )
@@ -526,7 +538,7 @@ def main():
 
         preparar_transporte()
 
-        from intelligence_envio_producao_v80 import (
+        from intelligence_envio_producao_v85 import (
             DESTINO as destino_transporte
         )
 
