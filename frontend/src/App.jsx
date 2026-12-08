@@ -3032,12 +3032,6 @@ function App() {
               </span>
             </div>
           </div>
-          <button type="button" className="logout-btn" onClick={() => setMostrarInstalacaoPush(true)}>
-            <span aria-hidden="true">🔔</span> Instalar e receber avisos
-          </button>
-          <button type="button" className="logout-btn" onClick={() => setMostrarWhatsapp(true)}>
-            <span aria-hidden="true">✉</span> Avisos pelo WhatsApp
-          </button>
           <button onClick={fazerLogout} className="logout-btn">
             <IconeHaize nome="logout" tamanho={16} /> Encerrar Sessão
           </button>
@@ -4611,7 +4605,15 @@ function App() {
           <Suspense fallback={<CarregandoModulo />}><PreferenciasWhatsApp apiUrl={API_URL} token={usuarioLogado.token} onClose={() => setMostrarWhatsapp(false)} /></Suspense>
         )}
         {mostrarInstalacaoPush && (
-          <Suspense fallback={<CarregandoModulo />}><InstalacaoPush apiUrl={API_URL} token={usuarioLogado.token} onClose={() => setMostrarInstalacaoPush(false)} /></Suspense>
+          <Suspense fallback={<CarregandoModulo />}><InstalacaoPush
+              apiUrl={API_URL}
+              token={usuarioLogado.token}
+              onClose={() => setMostrarInstalacaoPush(false)}
+              onAbrirWhatsapp={() => {
+                setMostrarInstalacaoPush(false)
+                setMostrarWhatsapp(true)
+              }}
+            /></Suspense>
         )}
         {mostrarTrocaSenha && (
           <div className="modal-overlay" style={{ zIndex: 99999 }}>
