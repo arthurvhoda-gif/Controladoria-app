@@ -71,7 +71,7 @@ const estiloAcao = {
   color: '#0f172a', fontWeight: 650,
 }
 
-export default function InstalacaoPush({ apiUrl, token, onClose }) {
+export default function InstalacaoPush({ apiUrl, token, onClose, onAbrirWhatsapp }) {
   const [config, setConfig] = useState(null)
   const [total, setTotal] = useState(null)
   const [carregando, setCarregando] = useState(true)
@@ -421,6 +421,35 @@ export default function InstalacaoPush({ apiUrl, token, onClose }) {
           {config?.envios_ativos === false && <p style={{ fontSize: 12, color: '#854d0e', margin: 0 }}>
             Notificações automáticas de tarefas desativadas neste ambiente.
           </p>}
+          {onAbrirWhatsapp && (
+            <div style={{
+              border: '1px solid #cbd5e1',
+              borderRadius: 12,
+              padding: 14,
+            }}>
+              <strong>Avisos pelo WhatsApp</strong>
+
+              <p style={{
+                margin: '8px 0',
+                fontSize: 13,
+                lineHeight: 1.5,
+                color: '#475569',
+              }}>
+                Gerencie suas preferências de recebimento
+                de avisos pelo WhatsApp.
+              </p>
+
+              <button
+                type="button"
+                onClick={onAbrirWhatsapp}
+                disabled={ocupado || testando || diagnosticando}
+                style={estiloAcao}
+              >
+                Configurar WhatsApp
+              </button>
+            </div>
+          )}
+
           {erro && <p role="alert" style={{ color: '#b91c1c', fontSize: 13, margin: 0 }}>{erro}</p>}
           {feedback && <p role="status" style={{ color: '#047857', fontSize: 13, margin: 0 }}>{feedback}</p>}
         </div>
