@@ -931,8 +931,23 @@ function App() {
   useEffect(() => {
     if (!usuarioLogado?.token || !['Controladoria', 'Solicitante', 'Checklist'].includes(usuarioLogado?.perfil)) return
     let ativo = true
-    queueMicrotask(() => { if (ativo) atualizarAvisosServicosNoEfeito() })
-    const atualizar = () => { if (document.visibilityState === 'visible' && !requisicaoAvisosServicosRef.current) atualizarAvisosServicosNoEfeito() }
+    let ultimaConsulta = -Infinity
+
+    const atualizar = () => {
+      if (
+        !ativo ||
+        document.visibilityState !== 'visible' ||
+        requisicaoAvisosServicosRef.current
+      ) return
+
+      const agora = performance.now()
+      if (agora - ultimaConsulta < 3000) return
+
+      ultimaConsulta = agora
+      atualizarAvisosServicosNoEfeito()
+    }
+
+    queueMicrotask(atualizar)
     // O Push dispara sincronizacao imediata quando a pagina esta aberta.
     // Consulta leve de seguranca cobre aparelhos sem Push e reconexoes.
     const intervalo = setInterval(atualizar, 20000)
@@ -959,8 +974,23 @@ function App() {
     // A consulta com estado inicia apos o ciclo de commit, preservando os
     // controles de abort, concorrencia e token implementados na rotina.
     let ativo = true
-    queueMicrotask(() => { if (ativo) atualizarAlertasNoEfeito() })
-    const atualizar = () => { if (document.visibilityState === 'visible') atualizarAlertasNoEfeito() }
+    let ultimaConsulta = -Infinity
+
+    const atualizar = () => {
+      if (
+        !ativo ||
+        document.visibilityState !== 'visible' ||
+        requisicaoAlertasRef.current
+      ) return
+
+      const agora = performance.now()
+      if (agora - ultimaConsulta < 3000) return
+
+      ultimaConsulta = agora
+      atualizarAlertasNoEfeito()
+    }
+
+    queueMicrotask(atualizar)
     const intervalo = setInterval(atualizar, 60000)
     window.addEventListener('focus', atualizar)
     return () => { ativo = false; clearInterval(intervalo); window.removeEventListener('focus', atualizar) }
@@ -1155,11 +1185,38 @@ function App() {
   useEffect(() => {
     if (!usuarioLogado?.token || usuarioLogado.perfil === 'Financeiro') return
     let ativo = true
-    queueMicrotask(() => { if (ativo) sincronizarDadosNoEfeito() })
+    let ultimaConsulta = -Infinity
+
     const atualizarSeVisivel = () => {
-      if (document.visibilityState === 'visible') sincronizarDadosNoEfeito()
+      if (!ativo || document.visibilityState !== 'visible') return
+
+      const agora = performance.now()
+      if (agora - ultimaConsulta < 3000) return
+
+      ultimaConsulta = agora
+      sincronizarDadosNoEfeito()
     }
-    const intervalo = setInterval(atualizarSeVisivel, 12000)
+
+    queueMicrotask(() => {
+      if (!ativo) return
+
+      // Entrar no BI nao precisa recarregar compras
+      // se a inicializacao da sessao ja foi concluida.
+      if (
+        pagina === 'bi' &&
+        ultimoCatalogoTurboRef.current.token === usuarioLogado.token
+      ) {
+        ultimaConsulta = performance.now()
+        return
+      }
+
+      atualizarSeVisivel()
+    })
+
+    const intervalo = setInterval(
+      atualizarSeVisivel,
+      pagina === 'bi' ? 30000 : 12000
+    )
     document.addEventListener('visibilitychange', atualizarSeVisivel)
     window.addEventListener('focus', atualizarSeVisivel)
     return () => {

@@ -1,3 +1,4 @@
+from starlette.concurrency import run_in_threadpool
 import os
 import json
 import hashlib
@@ -24,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from sqlalchemy import text, inspect, or_, and_
+from sqlalchemy import text, inspect, or_, and_, func
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4, landscape
@@ -78,6 +79,7 @@ def _permissao_rota(method: str, path: str, perfil: str) -> bool:
     if method == 'GET' and path in (
         '/bi/painel',
         '/bi/lancamentos',
+        '/bi/extrato',
         '/bi/manutencoes',
         '/bi/operacional',
         '/bi/orcamentos',
@@ -212,6 +214,31 @@ def _solicitacao_visivel(db: Session, user, sol_id: int, *, bloquear=False):
 
 
 
+def validar_usuario_turbo(uid, claims):
+    with SessionLocal() as session:
+        user = (
+            session.query(models.Usuario)
+            .filter(models.Usuario.id == uid)
+            .first()
+        )
+
+        if (
+            not user
+            or not auth_utils.token_matches_user(
+                claims, user
+            )
+        ):
+            raise ValueError('Usuário inválido')
+
+        return (
+            user.id,
+            user.nome,
+            user.perfil,
+            user.condominio_id,
+            user.email,
+        )
+
+
 @app.middleware('http')
 async def proteger_api(request: Request, call_next):
     inicio_requisicao = perf_counter()
@@ -282,28 +309,17 @@ async def proteger_api(request: Request, call_next):
             if uid <= 0:
                 raise ValueError('ID inválido')
 
-            with SessionLocal() as session:
-                user = (
-                    session.query(models.Usuario)
-                    .filter(models.Usuario.id == uid)
-                    .first()
+            uid, nome, perfil, condominio_id, email = (
+                await run_in_threadpool(
+                    validar_usuario_turbo, uid, claims
                 )
+            )
 
-                if (
-                    not user
-                    or not auth_utils.token_matches_user(
-                        claims, user
-                    )
-                ):
-                    raise ValueError('Usuário inválido')
-
-                request.state.auth_user_id = user.id
-                request.state.auth_user_name = user.nome
-                request.state.auth_user_role = user.perfil
-                request.state.auth_condominio_id = (
-                    user.condominio_id
-                )
-                perfil = user.perfil
+            request.state.auth_user_id = uid
+            request.state.auth_user_email = email
+            request.state.auth_user_name = nome
+            request.state.auth_user_role = perfil
+            request.state.auth_condominio_id = condominio_id
 
         except Exception:
             resposta = JSONResponse(
@@ -324,6 +340,8 @@ async def proteger_api(request: Request, call_next):
                 }
             )
             return resposta
+
+        request.state.auth_validado_turbo = True
 
         resposta = await call_next(request)
 
@@ -605,6 +623,15 @@ def cadastro_publico_solicitante(
 
 @app.get('/usuarios/me', response_model=schemas.UsuarioResponse)
 def usuario_me(request: Request, db: Session = Depends(get_db)):
+    if getattr(request.state, 'auth_validado_turbo', False) is True:
+        return {
+            'id': request.state.auth_user_id,
+            'nome': request.state.auth_user_name,
+            'email': request.state.auth_user_email,
+            'perfil': request.state.auth_user_role,
+            'condominio_id': request.state.auth_condominio_id,
+        }
+
     return db.query(models.Usuario).filter(models.Usuario.id == request.state.auth_user_id).first()
 
 
@@ -1565,10 +1592,18 @@ def _alertas_atraso_checklist(db: Session, condominio_id=None):
     ultimas = {}
     # Uma consulta para o histórico, em vez de N consultas por atividade.
     if ids:
-        for ex in db.query(models.ChecklistExecucao).filter(
-                models.ChecklistExecucao.item_id.in_(ids)).order_by(
-                    models.ChecklistExecucao.id.desc()).all():
-            ultimas.setdefault(ex.item_id, ex)
+        execucao = models.ChecklistExecucao
+
+        ultimos_ids = (
+            db.query(func.max(execucao.id))
+            .filter(execucao.item_id.in_(ids))
+            .group_by(execucao.item_id)
+        )
+
+        for ex in db.query(execucao).filter(
+            execucao.id.in_(ultimos_ids)
+        ).all():
+            ultimas[ex.item_id] = ex
     agora = datetime.now()
     alertas = []
     for item in itens:

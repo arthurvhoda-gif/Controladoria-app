@@ -1,6 +1,6 @@
 import HaizeBIOrcamentos from './HaizeBIOrcamentos'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ResponsiveContainer, LineChart, Line,
   BarChart, Bar, XAxis, YAxis,
@@ -9,6 +9,11 @@ import {
 import { carregarAdaptadorXlsx } from './exportarXlsxSeguro'
 import HaizeBIOperacional from './HaizeBIOperacional'
 import './HaizeBI.css'
+
+const opcoesVazias = {
+  condominios: [],
+  categorias: [],
+}
 
 const vazio = {
   inicio: '',
@@ -202,15 +207,14 @@ async function consultarExtratoCompleto(
   const chaves = new Set()
   let total = null
   let pagina = 1
+  const tamanhoLote = 2000
 
   do {
     const parametros = new URLSearchParams(query)
 
     parametros.set('pagina', String(pagina))
-    parametros.set('limite', '200')
-
     const lote = await consultar(
-      apiUrl, token, 'lancamentos',
+      apiUrl, token, 'extrato',
       parametros.toString(), signal
     )
 
@@ -228,12 +232,13 @@ async function consultarExtratoCompleto(
     if (
       total !== lote.total
       || lote.pagina !== pagina
+      || lote.limite !== tamanhoLote
     ) {
       throw new Error('A base mudou durante a consulta.')
     }
 
     const esperado = Math.min(
-      200, total - itens.length
+      tamanhoLote, total - itens.length
     )
 
     if (lote.itens.length !== esperado) {
@@ -392,7 +397,7 @@ export default function HaizeBI({ apiUrl, token }) {
 
   const opcoes = painel?.opcoes
     || consultaPainel?.dados?.opcoes
-    || { condominios: [], categorias: [] }
+    || opcoesVazias
 
   const queryDetalhes = parametros({
     ...(painel?.filtros || {}),
@@ -469,7 +474,7 @@ export default function HaizeBI({ apiUrl, token }) {
   ])
 
   useEffect(() => {
-    if (!versao) return
+    if (!versao || aba !== 'manutencoes') return
 
     const controller = new AbortController()
 
@@ -495,7 +500,7 @@ export default function HaizeBI({ apiUrl, token }) {
     return () => controller.abort()
   }, [
     apiUrl, token, versao,
-    queryAgenda, chaveAgenda,
+    queryAgenda, chaveAgenda, aba,
   ])
 
   useEffect(() => () => {
@@ -539,46 +544,19 @@ export default function HaizeBI({ apiUrl, token }) {
     setErroExportacao('')
 
     try {
-      const registros = []
-      let esperado = null
-      let p = 1
-
-      do {
-        const dados = await consultar(
+      const extratoCompleto =
+        await consultarExtratoCompleto(
           apiUrl,
           token,
-          'lancamentos',
           parametros({
             ...painel.filtros,
             versao_base: versao,
-            pagina: p,
-            limite: 200,
           }),
           controller.signal
         )
 
-        if (esperado === null) {
-          esperado = dados.total
-        }
-
-        if (
-          dados.total !== esperado
-          || esperado > 50000
-          || dados.pagina !== p
-          || (
-            !dados.itens.length
-            && registros.length < esperado
-          )
-        ) {
-          throw new Error(
-            'Inconsistência nos dados da exportação.'
-          )
-        }
-
-        registros.push(...dados.itens)
-        p += 1
-
-      } while (registros.length < esperado)
+      const registros = extratoCompleto.itens
+      const esperado = extratoCompleto.total
 
       const totalExportado = registros.reduce(
         (s, r) => s + r.valor_centavos, 0
@@ -784,11 +762,11 @@ export default function HaizeBI({ apiUrl, token }) {
     }
   }
 
-  const nomes = Object.fromEntries(
+  const nomes = useMemo(() => Object.fromEntries(
     opcoes.condominios.map(
       c => [c.chave, c.nome]
     )
-  )
+  ), [opcoes.condominios])
 
   const total = painel?.indicadores.total_centavos
   const anterior = painel?.periodo_anterior.total_centavos
@@ -801,60 +779,64 @@ export default function HaizeBI({ apiUrl, token }) {
     ? diferenca / anterior * 100
     : null
 
-  const categorias = painel
+  const categorias = useMemo(() => painel
     ? [...painel.por_categoria].sort(
         (a, b) => b.total_centavos - a.total_centavos
       )
-    : []
+    : [], [painel])
 
-  const linhasLancamentos = (
-    detalhes?.dados?.itens || []
-  ).filter(r =>
-    correspondeBusca(
-      buscaLancamentos,
-      r.descricao,
-      r.categoria,
-      nomes[r.condominio] || r.condominio,
-      dataBR(r.data)
-    )
-  )
-
-  const compararTexto = (a, b) =>
-    String(a ?? '').localeCompare(
-      String(b ?? ''),
-      'pt-BR',
-      { sensitivity: 'base', numeric: true }
+  const linhasLancamentos = useMemo(() => {
+    const linhasLancamentos = (
+      detalhes?.dados?.itens || []
+    ).filter(r =>
+      correspondeBusca(
+        buscaLancamentos,
+        r.descricao,
+        r.categoria,
+        nomes[r.condominio] || r.condominio,
+        dataBR(r.data)
+      )
     )
 
-  if (ordemLancamentos !== 'data-desc') {
-    linhasLancamentos.sort((a, b) => {
-      switch (ordemLancamentos) {
-        case 'data-asc':
-          return compararTexto(a.data, b.data)
+    const compararTexto = (a, b) =>
+      String(a ?? '').localeCompare(
+        String(b ?? ''),
+        'pt-BR',
+        { sensitivity: 'base', numeric: true }
+      )
 
-        case 'valor-desc':
-          return b.valor_centavos - a.valor_centavos
+    if (ordemLancamentos !== 'data-desc') {
+      linhasLancamentos.sort((a, b) => {
+        switch (ordemLancamentos) {
+          case 'data-asc':
+            return compararTexto(a.data, b.data)
 
-        case 'valor-asc':
-          return a.valor_centavos - b.valor_centavos
+          case 'valor-desc':
+            return b.valor_centavos - a.valor_centavos
 
-        case 'descricao':
-          return compararTexto(a.descricao, b.descricao)
+          case 'valor-asc':
+            return a.valor_centavos - b.valor_centavos
 
-        case 'categoria':
-          return compararTexto(a.categoria, b.categoria)
+          case 'descricao':
+            return compararTexto(a.descricao, b.descricao)
 
-        case 'condominio':
-          return compararTexto(
-            nomes[a.condominio] || a.condominio,
-            nomes[b.condominio] || b.condominio
-          )
+          case 'categoria':
+            return compararTexto(a.categoria, b.categoria)
 
-        default:
-          return 0
-      }
-    })
-  }
+          case 'condominio':
+            return compararTexto(
+              nomes[a.condominio] || a.condominio,
+              nomes[b.condominio] || b.condominio
+            )
+
+          default:
+            return 0
+        }
+      })
+    }
+
+    return linhasLancamentos
+  }, [detalhes, buscaLancamentos, ordemLancamentos, nomes])
 
   const quantidadePaginas = Math.max(
     1,
