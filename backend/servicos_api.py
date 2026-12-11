@@ -8,6 +8,7 @@ from io import BytesIO
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 from typing import Literal
+from types import SimpleNamespace
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response
@@ -76,6 +77,29 @@ def obter_usuario(request: Request, db: Session):
     if user is None:
         raise HTTPException(401, detail='Usuário não encontrado.')
     return user
+
+
+def obter_usuario_leitura(request, db):
+    # Somente dados da identidade validada pelo servidor,
+    # dentro da requisicao atual. Nunca dados do cliente.
+    if getattr(request.state, 'auth_validado_turbo', False) is True:
+        uid = request.state.auth_user_id
+        perfil = request.state.auth_user_role
+
+        if type(uid) is not int or uid <= 0:
+            raise HTTPException(401, detail='Usuario invalido.')
+
+        if perfil not in ('Controladoria', 'Solicitante', 'Checklist'):
+            raise HTTPException(403, detail='Perfil nao autorizado.')
+
+        return SimpleNamespace(
+            id=uid,
+            nome=request.state.auth_user_name,
+            perfil=perfil,
+            condominio_id=request.state.auth_condominio_id,
+        )
+
+    return obter_usuario(request, db)
 
 
 def participantes_legados(servico):
@@ -252,12 +276,13 @@ def status_efetivo(servico, pessoas, perfis):
     return servico.status
 
 
-def serializar(servico, db=None, user=None, pessoas=None):
+def serializar(servico, db=None, user=None, pessoas=None, perfis=None):
     if pessoas is None:
         pessoas = participantes(db, servico) if db else []
     executores = [p for p in pessoas if p.papel == 'executor']
     fiscais = [p for p in pessoas if p.papel == 'fiscalizador']
-    perfis = perfis_participantes(db, pessoas) if db is not None else {}
+    if perfis is None:
+        perfis = perfis_participantes(db, pessoas) if db is not None else {}
     atual = status_efetivo(servico, pessoas, perfis)
     obrigatoria = False
     evidencia_ok = False
@@ -315,7 +340,7 @@ def serializar(servico, db=None, user=None, pessoas=None):
 
 @router.get('/responsaveis')
 def responsaveis(request: Request, db: Session = Depends(sessao)):
-    user = obter_usuario(request, db)
+    user = obter_usuario_leitura(request, db)
     if user.perfil != 'Controladoria':
         raise HTTPException(403, detail='Somente Controladoria.')
     pessoas = db.query(models.Usuario).filter(
@@ -327,7 +352,7 @@ def responsaveis(request: Request, db: Session = Depends(sessao)):
 
 @router.get('')
 def listar(request: Request, db: Session = Depends(sessao)):
-    user = obter_usuario(request, db)
+    user = obter_usuario_leitura(request, db)
     query = db.query(models.ServicoInterno)
     if user.perfil == 'Checklist' and not user.condominio_id:
         return []
@@ -353,8 +378,26 @@ def listar(request: Request, db: Session = Depends(sessao)):
     ).order_by(models.ServicoParticipante.id).all()
     for pessoa in atuais:
         por_servico[pessoa.servico_id].append(pessoa)
+    pessoas_por_servico = {
+        s.id: por_servico.get(s.id) or participantes_legados(s)
+        for s in itens
+    }
+
+    perfis = perfis_participantes(
+        db,
+        [
+            p
+            for pessoas in pessoas_por_servico.values()
+            for p in pessoas
+        ],
+    )
+
     return [
-        serializar(s, db, user, pessoas=por_servico.get(s.id) or participantes_legados(s))
+        serializar(
+            s, db, user,
+            pessoas=pessoas_por_servico[s.id],
+            perfis=perfis,
+        )
         for s in itens
     ]
 
@@ -487,7 +530,7 @@ def alertas_prazos(request: Request, db: Session = Depends(sessao)):
     atrasada aparece até ser concluída, sem inundar a caixa de notificações.
     Escopo idêntico ao de /servicos, inclusive na compatibilidade legada.
     """
-    user = obter_usuario(request, db)
+    user = obter_usuario_leitura(request, db)
     if user.perfil not in ('Controladoria', 'Checklist', 'Solicitante'):
         raise HTTPException(403, detail='Perfil não autorizado.')
     if user.perfil == 'Checklist' and not user.condominio_id:
@@ -553,7 +596,7 @@ def expressao_aviso_resolvido(db, user):
 
 @router.get('/notificacoes')
 def notificacoes(request: Request, db: Session = Depends(sessao)):
-    user = obter_usuario(request, db)
+    user = obter_usuario_leitura(request, db)
     # Um aviso pendente antigo nao pode sumir porque surgiram 100 avisos
     # ja lidos depois dele. Ordenar PRIMEIRO os nao lidos, depois os IDs.
     # A regra se aplica apos o filtro atual de acesso por condominio.
@@ -573,7 +616,7 @@ def painel_rapido(request: Request, db: Session = Depends(sessao)):
 
     As funções originais mantêm os mesmos filtros e permissões.
     """
-    user = obter_usuario(request, db)
+    user = obter_usuario_leitura(request, db)
     return {
         'servicos': listar(request, db),
         'notificacoes': notificacoes(request, db),

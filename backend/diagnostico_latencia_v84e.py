@@ -36,6 +36,13 @@ ROTAS_MONITORADAS = frozenset({
     "/servicos/painel",
     "/checklists/alertas",
     "/express/inicializacao",
+    "/bi/painel",
+    "/bi/extrato",
+    "/bi/lancamentos",
+    "/bi/manutencoes",
+    "/bi/operacional",
+    "/bi/orcamentos",
+    "/bi/orcamentos/historico",
 })
 
 LOGGER = logging.getLogger("uvicorn.error")

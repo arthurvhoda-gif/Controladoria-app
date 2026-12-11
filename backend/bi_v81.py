@@ -371,15 +371,19 @@ def painel(
         categoria,
     )
 
+    grupos_mes = defaultdict(list)
+    grupos_condominio = defaultdict(list)
+
+    for registro in linhas:
+        grupos_mes[registro["competencia"]].append(registro)
+        grupos_condominio[registro["condominio"]].append(registro)
+
     mensal = []
 
     for numero in range(primeiro, ultimo + 1):
         mes = mes_texto(numero)
 
-        grupo = [
-            r for r in linhas
-            if r["competencia"] == mes
-        ]
+        grupo = grupos_mes.get(mes, [])
 
         mensal.append({
             "competencia": mes,
@@ -424,10 +428,9 @@ def painel(
         if condominio and c["chave"] != condominio:
             continue
 
-        grupo = [
-            r for r in linhas
-            if r["condominio"] == c["chave"]
-        ]
+        grupo = grupos_condominio.get(
+            c["chave"], []
+        )
 
         por_condominio.append({
             **c,
@@ -498,6 +501,30 @@ def sessao():
 
 
 def autorizar(request, db):
+    if getattr(
+        request.state,
+        "auth_validado_turbo",
+        False,
+    ) is True:
+        uid = getattr(
+            request.state, "auth_user_id", None
+        )
+        perfil = getattr(
+            request.state, "auth_user_role", None
+        )
+
+        if (
+            type(uid) is not int
+            or uid <= 0
+            or perfil != "Controladoria"
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Acesso restrito a Controladoria.",
+            )
+
+        return
+
     from financeiro_api import usuario_financeiro
 
     usuario_financeiro(
@@ -564,6 +591,33 @@ def consultar_lancamentos(
         "limite": limite,
         "itens": linhas[posicao:posicao + limite],
     }
+
+
+@router.get("/extrato")
+def consultar_extrato(
+    request: Request,
+    inicio: str | None = None,
+    fim: str | None = None,
+    condominio: str | None = None,
+    categoria: str | None = None,
+    pagina: int = Query(1, ge=1),
+    versao_base: str = Query(
+        ..., pattern=r"^[a-f0-9]{64}$"
+    ),
+    db=Depends(sessao),
+):
+    """Extrato autenticado em lotes de ate 2000 registros."""
+    return consultar_lancamentos(
+        request,
+        inicio=inicio,
+        fim=fim,
+        condominio=condominio,
+        categoria=categoria,
+        pagina=pagina,
+        limite=2000,
+        versao_base=versao_base,
+        db=db,
+    )
 
 
 @router.get("/manutencoes")
